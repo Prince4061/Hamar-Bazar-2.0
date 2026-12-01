@@ -460,7 +460,7 @@ def _recent_failures(cursor, key, ip, minutes=15):
 
 def _record_failure(db, cursor, key, ip):
     try:
-        cursor.execute("INSERT INTO failed_logins (username, ip_address) VALUES (?, ?)", (key, ip or ''))
+        cursor.execute("INSERT INTO failed_logins (timestamp, username, ip_address) VALUES (?, ?, ?)", (ist_now_str(), key, ip or ''))
         db.commit()
     except Exception as e:
         print("Failed to log failed login:", e)
@@ -1291,12 +1291,13 @@ def login():
                 data = request.json
             else:
                 data = request.form
-            phone = data.get('phone', '').strip().replace(" ", "").replace("-", "")
-            username = data.get('username', '').strip()
-            password = data.get('password', '').strip()
-            security_question = data.get('security_question', '').strip()
-            security_answer = data.get('security_answer', '').strip().lower()
-            action = data.get('action', 'login').strip().lower()
+            phone = str(data.get('phone', '') or '').strip().replace(" ", "").replace("-", "")
+            username = str(data.get('username', '') or '').strip()
+            raw_password = str(data.get('password', '') or '')
+            password = raw_password.strip()
+            security_question = str(data.get('security_question', '') or '').strip()
+            security_answer = str(data.get('security_answer', '') or '').strip().lower()
+            action = str(data.get('action', 'login') or 'login').strip().lower()
             
             # Remove country code +91 if present
             if phone.startswith('+91'):
@@ -1304,17 +1305,12 @@ def login():
             elif phone.startswith('91') and len(phone) > 10:
                 phone = phone[2:]
                 
-            # Ensure phone and username are provided
-            if not phone or not username:
-                return make_login_response(False, error_msg='Mobile number and username are required.')
-                
-            # Validate username: only letters and spaces allowed
-            if not username.replace(' ', '').isalpha():
-                return make_login_response(False, error_msg='Username must contain only letters.')
-                
             # Validate phone contains only digits and is exactly 10 digits
-            if not phone.isdigit() or len(phone) != 10:
+            if not phone or not phone.isdigit() or len(phone) != 10:
                 return make_login_response(False, error_msg='Please enter a valid 10-digit mobile number.')
+
+            if not raw_password:
+                return make_login_response(False, error_msg='Password is required.')
                 
             db = get_db()
             cursor = db.cursor()
@@ -1329,6 +1325,11 @@ def login():
             if action == 'register':
                 if user:
                     return make_login_response(False, error_msg='This mobile number is already registered. Please login instead.')
+
+                if not username:
+                    return make_login_response(False, error_msg='Mobile number and username are required.')
+                if not re.match(r'^[A-Za-z\s.\-]+$', username):
+                    return make_login_response(False, error_msg='Username must contain only letters.')
                 
                 if len(password) < 4 or len(password) > 20:
                     return make_login_response(False, error_msg='Password must be between 4 and 20 characters.')
@@ -1373,7 +1374,11 @@ def login():
                     
             else: # login
                 if not user:
-                    # Auto-register user on first login
+                    # Auto-register user on first login (requires username + 4-20 char password)
+                    if not username:
+                        return make_login_response(False, error_msg='Naya account banane ke liye apna Naam likhein.')
+                    if not re.match(r'^[A-Za-z\s.\-]+$', username):
+                        return make_login_response(False, error_msg='Username must contain only letters.')
                     if len(password) < 4 or len(password) > 20:
                         return make_login_response(False, error_msg='Password must be between 4 and 20 characters.')
                     
@@ -1417,18 +1422,36 @@ def login():
                 if user['is_blocked']:
                     return make_login_response(False, error_msg='Your account has been blocked due to suspicious activity. Please contact support.')
                     
-                # Enforce username verification
-                if user['name'] and user['name'].strip().lower() != username.strip().lower():
-                    _record_failure(db, cursor, phone, request.remote_addr)
-                    return make_login_response(False, error_msg='Incorrect username for this mobile number.')
-                    
-                # Enforce password verification
-                if not user['password']:
-                    return make_login_response(False, error_msg='Account configuration error (missing password). Please contact support.')
-                    
-                if not check_password_hash(user['password'], password):
+                # Enforce password verification (registered users do NOT need to re-enter username)
+                stored_pw = user['password']
+                if not stored_pw:
+                    return make_login_response(False, error_msg='Is account ka password set nahi hai. Forgot Password ya Admin se password set karwayein.')
+
+                pw_ok = False
+                if _is_hashed_secret(stored_pw):
+                    pw_ok = check_password_hash(stored_pw, raw_password)
+                    if not pw_ok and password != raw_password:
+                        pw_ok = check_password_hash(stored_pw, password)
+                else:
+                    # Legacy plain-text fallback (upgrades immediately to hash)
+                    pw_ok = _hmac.compare_digest(str(stored_pw), raw_password) or (password != raw_password and _hmac.compare_digest(str(stored_pw).strip(), password))
+                    if pw_ok:
+                        try:
+                            cursor.execute("UPDATE users SET password = ? WHERE id = ?", (generate_password_hash(password or raw_password), user['id']))
+                            db.commit()
+                        except Exception:
+                            pass
+
+                if not pw_ok:
                     _record_failure(db, cursor, phone, request.remote_addr)
                     return make_login_response(False, error_msg='Incorrect password for this account.')
+
+                # Clear prior failed attempts on successful login
+                try:
+                    cursor.execute("DELETE FROM failed_logins WHERE username = ? OR ip_address = ?", (phone, request.remote_addr))
+                    db.commit()
+                except Exception:
+                    pass
                     
                 # Keep credentials updated / validated
                 try:

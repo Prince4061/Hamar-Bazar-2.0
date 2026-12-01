@@ -6,11 +6,16 @@ __pycache__/
 *.pyo
 *.pyd
 .db
+*.db
+*.db-wal
+*.db-shm
+*db-journal
+.env
 .secret_key
 .admin_password
+static/uploads/
 .agents
 .gemini
 Dockerfile
 .dockerignore
 *log
-*db-journal

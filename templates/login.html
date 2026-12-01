@@ -118,6 +118,7 @@
                 <form id="customer-login-form" hx-post="/login" hx-target="#login-error-msg" hx-swap="outerHTML">
                     <input type="hidden" name="action" id="customer-login-action" value="login">
                     <div id="login-error-msg" class="login-error-alert" style="display: none;"></div>
+                    <div id="phone-status-note" style="display: none; font-size: 0.8rem; font-weight: 700; padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; text-align: left;"></div>
                     
                     <div class="form-group">
                         <div class="phone-input-container" style="margin-bottom: 0;">
@@ -129,12 +130,12 @@
                         </div>
                     </div>
 
-                    <div class="form-group">
+                    <div class="form-group" id="customer-username-group">
                         <input type="text" id="customer-username" name="username" class="form-input-staff" placeholder="Enter Username (no numbers)" pattern="[^0-9]*" title="Username must not contain numbers" required>
                     </div>
 
                     <div class="form-group" style="position: relative; margin-bottom: 8px;">
-                        <input type="password" id="customer-password" name="password" class="form-input-staff" placeholder="Password (4-20 characters)" minlength="4" maxlength="20" required>
+                        <input type="password" id="customer-password" name="password" class="form-input-staff" placeholder="Enter Password" required>
                         <span class="password-toggle-eye" onclick="toggleCustomerPasswordVisibility()">
                             <i data-lucide="eye" style="width: 18px; height: 18px;"></i>
                         </span>
@@ -209,8 +210,8 @@
         </div>
 
         <div class="form-group" style="margin-bottom: 16px;">
-            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">New Password (1-6 digits)</label>
-            <input type="password" id="forgot-new-password" class="form-input-staff" placeholder="Enter new 1-6 digit password" pattern="\d{1,6}" maxlength="6" style="width: 100%; padding: 10px; font-size:0.9rem;">
+            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">New Password (4-20 characters)</label>
+            <input type="password" id="forgot-new-password" class="form-input-staff" placeholder="Enter new password (4-20 chars)" minlength="4" maxlength="20" style="width: 100%; padding: 10px; font-size:0.9rem;">
         </div>
 
         <button onclick="submitForgotPassword()" class="btn-send-otp" style="width: 100%; padding: 12px; margin-top: 8px;">Reset Password & Login</button>
@@ -230,12 +231,65 @@
             }
         }
 
-        // Check if phone exists on input change
+        // Check if phone exists on input/change/autofill
         const phoneField = document.getElementById("customer-phone");
         if (phoneField) {
             phoneField.addEventListener("input", checkPhoneNumber);
+            phoneField.addEventListener("change", checkPhoneNumber);
+            if (phoneField.value.trim()) checkPhoneNumber();
         }
     });
+
+    function setPhoneStatusNote(msg, tone) {
+        const note = document.getElementById("phone-status-note");
+        if (!note) return;
+        if (!msg) {
+            note.style.display = "none";
+            note.innerText = "";
+            return;
+        }
+        if (tone === "success") {
+            note.style.background = "#ecfdf5";
+            note.style.color = "#065f46";
+            note.style.border = "1px solid #a7f3d0";
+        } else if (tone === "error") {
+            note.style.background = "#fef2f2";
+            note.style.color = "#dc2626";
+            note.style.border = "1px solid #fecaca";
+        } else {
+            note.style.background = "#eff6ff";
+            note.style.color = "#1d4ed8";
+            note.style.border = "1px solid #bfdbfe";
+        }
+        note.innerText = msg;
+        note.style.display = "block";
+    }
+
+    function setUsernameFieldVisibility(show, isNewAccount) {
+        const group = document.getElementById("customer-username-group");
+        const inp = document.getElementById("customer-username");
+        const pwd = document.getElementById("customer-password");
+        if (group && inp) {
+            if (show) {
+                group.style.display = "block";
+                inp.setAttribute("required", "required");
+            } else {
+                group.style.display = "none";
+                inp.removeAttribute("required");
+            }
+        }
+        if (pwd) {
+            if (isNewAccount) {
+                pwd.setAttribute("minlength", "4");
+                pwd.setAttribute("maxlength", "20");
+                pwd.placeholder = "Password (4-20 characters)";
+            } else {
+                pwd.removeAttribute("minlength");
+                pwd.removeAttribute("maxlength");
+                pwd.placeholder = "Enter Password";
+            }
+        }
+    }
 
     function toggleAuthMode(event) {
         if (event) event.preventDefault();
@@ -252,7 +306,8 @@
         const errorDiv = document.getElementById("login-error-msg");
         const actionField = document.getElementById("customer-login-action");
         
-        errorDiv.style.display = "none";
+        if (errorDiv) errorDiv.style.display = "none";
+        setPhoneStatusNote("");
         
         if (isSignUpMode) {
             title.innerText = "Sign Up for Hamar Bazaar";
@@ -264,6 +319,7 @@
             forgotLink.style.display = "none";
             submitBtn.innerText = "Sign Up";
             if (actionField) actionField.value = "register";
+            setUsernameFieldVisibility(true, true);
         } else {
             title.innerText = "Welcome to Hamar Bazaar";
             subtitle.innerText = "Login to continue";
@@ -273,10 +329,12 @@
             answerInput.removeAttribute("required");
             submitBtn.innerText = "Login";
             if (actionField) actionField.value = "login";
+            setUsernameFieldVisibility(true, false);
         }
         checkPhoneNumber();
     }
 
+    let _lastCheckedPhone = "";
     function checkPhoneNumber() {
         const phoneField = document.getElementById("customer-phone");
         if (!phoneField) return;
@@ -288,41 +346,39 @@
             phone = phone.substring(2);
         }
         
-        const regWrapper = document.getElementById("registration-fields-wrapper");
         const forgotLink = document.getElementById("forgot-password-link-wrapper");
         const errorDiv = document.getElementById("login-error-msg");
         const submitBtn = document.getElementById("submit-login-btn");
         
         if (phone.length === 10 && /^\d+$/.test(phone)) {
+            _lastCheckedPhone = phone;
             fetch(`/api/check-phone?phone=${phone}`)
             .then(res => res.json())
             .then(data => {
+                if (_lastCheckedPhone !== phone) return;
                 if (data.exists) {
                     if (isSignUpMode) {
-                        errorDiv.className = "login-error-alert";
-                        errorDiv.innerText = "This mobile number is already registered. Please Login.";
-                        errorDiv.style.display = "block";
+                        setPhoneStatusNote("This mobile number is already registered. Please Login.", "error");
+                        setUsernameFieldVisibility(true, true);
                         submitBtn.disabled = true;
                     } else {
-                        errorDiv.style.display = "none";
+                        if (errorDiv) errorDiv.style.display = "none";
                         submitBtn.disabled = false;
                         forgotLink.style.display = "block";
-                        
-                        // Prefill registered username if empty
-                        const usernameField = document.getElementById("customer-username");
-                        if (usernameField && !usernameField.value.trim()) {
-                            usernameField.value = data.name || "";
-                        }
+                        // Registered user: hide username field — only phone + password needed!
+                        setUsernameFieldVisibility(false, false);
+                        setPhoneStatusNote("✅ Registered number! Naam likhne ki zaroorat nahi — sirf Password daal kar Login karein.", "success");
                     }
                 } else {
                     if (isSignUpMode) {
-                        errorDiv.style.display = "none";
+                        setPhoneStatusNote("");
+                        setUsernameFieldVisibility(true, true);
                         submitBtn.disabled = false;
                     } else {
-                        // Unregistered phone under login mode: show friendly info note and enable submit
-                        errorDiv.className = "login-info-alert";
-                        errorDiv.innerText = "Naya number lagta hai! Direct Login karke account auto-create ho jaega.";
-                        errorDiv.style.display = "block";
+                        // Unregistered phone under login mode: show username field for auto-registration
+                        if (errorDiv) errorDiv.style.display = "none";
+                        setUsernameFieldVisibility(true, true);
+                        setPhoneStatusNote("Naya number hai! Naam aur Password (4-20 chars) daalein — account auto-create ho jayega.", "info");
                         submitBtn.disabled = false;
                         forgotLink.style.display = "none";
                     }
@@ -330,8 +386,11 @@
             })
             .catch(err => console.error("Error checking phone number:", err));
         } else {
-            errorDiv.style.display = "none";
+            _lastCheckedPhone = "";
+            setPhoneStatusNote("");
+            if (errorDiv) errorDiv.style.display = "none";
             submitBtn.disabled = false;
+            setUsernameFieldVisibility(true, isSignUpMode);
             if (!isSignUpMode) {
                 forgotLink.style.display = "none";
             }
@@ -445,15 +504,23 @@
                 successDiv.innerText = "Password reset ho gaya hai! Logging in...";
                 successDiv.style.display = "block";
                 
-                // Auto prefill login form and submit
+                // Auto-login with phone + new password
                 document.getElementById("customer-password").value = newPassword;
                 setTimeout(() => {
                     closeForgotPasswordModal();
-                    // Set auth mode back to Login (false) before submitting
-                    isSignUpMode = false;
-                    document.getElementById("submit-login-btn").disabled = false;
-                    document.getElementById("customer-login-form").dispatchEvent(new Event('submit'));
-                }, 1500);
+                    fetch('/login', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ phone: phone, password: newPassword, action: 'login' })
+                    })
+                    .then(r => r.json())
+                    .then(res => {
+                        if (res.success && res.redirect) {
+                            window.location.href = res.redirect;
+                        }
+                    })
+                    .catch(() => {});
+                }, 1000);
             } else {
                 errorDiv.innerText = data.error || "Reset verify karne me fail hua.";
                 errorDiv.style.display = "block";
