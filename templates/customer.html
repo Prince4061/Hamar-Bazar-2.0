@@ -1511,6 +1511,77 @@ html, body {
     </div>
 </div>
 
+<!-- Document / Photo Print & Copies Service Modal -->
+<div id="doc-service-modal" style="display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 14px;" onclick="if(event.target === this) closeDocServiceModal()">
+    <div style="background: #ffffff; border-radius: 22px; width: 100%; max-width: 440px; max-height: 92vh; overflow-y: auto; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); text-align: left;">
+        <div style="padding: 16px 18px; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; background: #fff; z-index: 2;">
+            <div>
+                <h3 id="doc-modal-title" style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--text-primary);">📄 Document / Photo Service</h3>
+                <div id="doc-modal-rate" style="font-size: 0.82rem; font-weight: 700; color: var(--primary-accent); margin-top: 2px;">₹0 / copy</div>
+            </div>
+            <button type="button" onclick="closeDocServiceModal()" style="width: 32px; height: 32px; border-radius: 50%; border: none; background: #f1f5f9; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                <i data-lucide="x" style="width: 16px; height: 16px;"></i>
+            </button>
+        </div>
+
+        <div style="padding: 16px 18px; display: flex; flex-direction: column; gap: 14px;">
+            <input type="hidden" id="doc-modal-prod-id">
+            <input type="hidden" id="doc-modal-unit-price">
+
+            <!-- Step 1: Upload Document / Photo -->
+            <div>
+                <label style="font-size: 0.84rem; font-weight: 800; color: var(--text-primary); display: block; margin-bottom: 6px;">1. Document ya Photo Upload Karein <span style="color:#dc2626;">*</span></label>
+                <input type="file" id="doc-service-file-input" accept=".pdf,image/*" style="display: none;" onchange="handleDocServiceFileSelect(this)">
+                <div onclick="document.getElementById('doc-service-file-input').click()" style="border: 2px dashed #cbd5e1; border-radius: 14px; padding: 16px; text-align: center; cursor: pointer; background: #f8fafc;">
+                    <i data-lucide="upload-cloud" style="width: 26px; height: 26px; color: var(--primary-accent); display: inline-block; margin-bottom: 4px;"></i>
+                    <div id="doc-file-status" style="font-size: 0.82rem; font-weight: 700; color: var(--text-secondary);">Tap karein: PDF, JPG, PNG (Max 16MB)</div>
+                </div>
+                <div id="doc-file-preview-box" style="display: none; margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #ecfdf5; border: 1px solid #a7f3d0; align-items: center; gap: 10px;">
+                    <img id="doc-preview-thumb" src="" alt="" style="width: 44px; height: 44px; object-fit: cover; border-radius: 8px; display: none;">
+                    <div id="doc-preview-pdf-icon" style="display: none; width: 40px; height: 40px; border-radius: 8px; background: #fee2e2; color: #dc2626; align-items: center; justify-content: center; font-weight: 800; font-size: 0.72rem;">PDF</div>
+                    <div style="flex: 1; min-width: 0;">
+                        <div id="doc-preview-filename" style="font-size: 0.8rem; font-weight: 700; color: #065f46; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">File uploaded</div>
+                        <div style="font-size: 0.72rem; color: #047857;">Ready for print/service ✅</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 2: Number of Copies -->
+            <div>
+                <label style="font-size: 0.84rem; font-weight: 800; color: var(--text-primary); display: block; margin-bottom: 6px;">2. Kitni Copies / Sets Chahiye?</label>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 14px; padding: 10px 14px;">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <button type="button" onclick="adjustDocCopies(-1)" style="width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border-color); background: #fff; font-weight: 800; font-size: 1.1rem; cursor: pointer;">−</button>
+                        <input type="number" id="doc-copies-input" min="1" max="500" value="1" oninput="updateDocModalTotal()" style="width: 68px; text-align: center; font-size: 1.05rem; font-weight: 800; border: 1px solid var(--border-color); border-radius: 10px; padding: 6px;">
+                        <button type="button" onclick="adjustDocCopies(1)" style="width: 34px; height: 34px; border-radius: 10px; border: none; background: var(--primary-accent); color: #fff; font-weight: 800; font-size: 1.1rem; cursor: pointer;">+</button>
+                    </div>
+                    <div style="text-align: right;">
+                        <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-secondary);">Total Price</div>
+                        <div id="doc-modal-total" style="font-size: 1.15rem; font-weight: 900; color: var(--primary-accent);">₹0</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 3: Options & Notes -->
+            <div>
+                <label style="font-size: 0.84rem; font-weight: 800; color: var(--text-primary); display: block; margin-bottom: 6px;">3. Options / Instructions (Optional)</label>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+                    <button type="button" onclick="appendDocOption('Single Side')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-color); background: #f8fafc; font-size: 0.74rem; font-weight: 700; cursor: pointer;">Single Side</button>
+                    <button type="button" onclick="appendDocOption('Back-to-Back (Both Side)')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-color); background: #f8fafc; font-size: 0.74rem; font-weight: 700; cursor: pointer;">Both Side</button>
+                    <button type="button" onclick="appendDocOption('Glossy Paper')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-color); background: #f8fafc; font-size: 0.74rem; font-weight: 700; cursor: pointer;">Glossy Paper</button>
+                    <button type="button" onclick="appendDocOption('White/Blue Background')" style="padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-color); background: #f8fafc; font-size: 0.74rem; font-weight: 700; cursor: pointer;">Passport BG</button>
+                </div>
+                <textarea id="doc-instructions-input" rows="2" maxlength="500" class="acc-textarea" placeholder="Jaise: Page 1 se 5 tak print karein, ya White background chahiye..." style="width: 100%; box-sizing: border-box;"></textarea>
+            </div>
+        </div>
+
+        <div style="padding: 14px 18px; border-top: 1px solid var(--border-color); background: #f8fafc; display: flex; gap: 10px;">
+            <button type="button" onclick="closeDocServiceModal()" style="flex: 1; padding: 11px; border-radius: 12px; border: 1px solid var(--border-color); background: #fff; font-weight: 700; cursor: pointer;">Cancel</button>
+            <button type="button" id="doc-submit-btn" onclick="saveDocServiceToCart()" style="flex: 2; padding: 11px; border-radius: 12px; border: none; background: var(--primary-accent); color: #fff; font-weight: 800; cursor: pointer;">Add to Bag</button>
+        </div>
+    </div>
+</div>
+
 <!-- Client Actions Javascript Logic -->
 <script>
     const customerId = {{ (active_user_id or 0) | tojson }};
@@ -1795,8 +1866,8 @@ html, body {
     }
     
     function handleDetailModalAdd(prodId) {
-        addToCart(prodId, 1);
-        setTimeout(() => refreshDetailModalState(prodId), 100);
+        handleAddToCartClick(prodId, 1);
+        setTimeout(() => refreshDetailModalState(prodId), 150);
     }
     
     function handleDetailModalChange(prodId, delta) {
@@ -1911,15 +1982,31 @@ html, body {
         showAestheticToast("Custom item added to cart!", "success");
     }
 
-    // Intercept addToCart calls
-    function handleAddToCartClick(prodId, qty) {
-        let prod = productsList.find(p => p.id === prodId);
+    function findProductById(prodId) {
+        let prod = (productsList || []).find(p => p.id === prodId);
         if (!prod && recommendedProductsCache) {
             prod = recommendedProductsCache.find(p => p.id === prodId);
         }
+        if (!prod && window.searchResultsList) {
+            prod = window.searchResultsList.find(p => p.id === prodId);
+        }
+        return prod || null;
+    }
+
+    function getShopCustomizationMode(shopId) {
+        if (!shopsCache) return 0;
+        const shop = shopsCache.find(s => s.id === shopId);
+        return shop ? (Number(shop.is_customizable) || 0) : 0;
+    }
+
+    // Intercept addToCart calls
+    function handleAddToCartClick(prodId, qty) {
+        const prod = findProductById(prodId);
         if (prod) {
-            const customizable = isShopCustomizable(prod.shop_id);
-            if (customizable) {
+            const mode = getShopCustomizationMode(prod.shop_id);
+            if (mode === 2) {
+                openDocServiceModal(prodId, qty);
+            } else if (mode === 1) {
                 openCustomizationModal(prodId, qty);
             } else {
                 addToCart(prodId, qty);
@@ -1931,9 +2018,146 @@ html, body {
     }
 
     function isShopCustomizable(shopId) {
-        if (!shopsCache) return false;
-        const shop = shopsCache.find(s => s.id === shopId);
-        return shop && (shop.is_customizable === 1 || shop.is_customizable === true);
+        return getShopCustomizationMode(shopId) === 1;
+    }
+
+    // --- Document / Photo Service Modal Logic ---
+    let uploadedDocServicePath = null;
+    let uploadedDocServiceType = null;
+    let docServiceUploading = false;
+
+    function openDocServiceModal(prodId, qty) {
+        const prod = findProductById(prodId);
+        if (!prod) return;
+        document.getElementById("doc-modal-prod-id").value = prodId;
+        document.getElementById("doc-modal-unit-price").value = prod.price;
+        document.getElementById("doc-modal-title").innerText = "📄 " + prod.name;
+        document.getElementById("doc-modal-rate").innerText = `Rate: ₹${prod.price.toFixed(2)} per copy / set`;
+        document.getElementById("doc-copies-input").value = Math.max(1, Number(qty) || 1);
+        document.getElementById("doc-instructions-input").value = "";
+        document.getElementById("doc-service-file-input").value = "";
+        document.getElementById("doc-file-status").innerText = "Tap karein: PDF, JPG, PNG (Max 16MB)";
+        document.getElementById("doc-file-preview-box").style.display = "none";
+        document.getElementById("doc-preview-thumb").style.display = "none";
+        document.getElementById("doc-preview-pdf-icon").style.display = "none";
+        uploadedDocServicePath = null;
+        uploadedDocServiceType = null;
+        docServiceUploading = false;
+        updateDocModalTotal();
+        document.getElementById("doc-service-modal").style.display = "flex";
+        if (window.lucide) lucide.createIcons();
+    }
+
+    function closeDocServiceModal() {
+        document.getElementById("doc-service-modal").style.display = "none";
+    }
+
+    function adjustDocCopies(delta) {
+        const inp = document.getElementById("doc-copies-input");
+        let val = parseInt(inp.value || "1", 10) || 1;
+        val = Math.max(1, Math.min(500, val + delta));
+        inp.value = val;
+        updateDocModalTotal();
+    }
+
+    function updateDocModalTotal() {
+        const unit = parseFloat(document.getElementById("doc-modal-unit-price").value || "0") || 0;
+        const inp = document.getElementById("doc-copies-input");
+        const copies = Math.max(1, Math.min(500, parseInt(inp.value || "1", 10) || 1));
+        const total = unit * copies;
+        document.getElementById("doc-modal-total").innerText = `₹${total.toFixed(2)} (${copies}x)`;
+    }
+
+    function appendDocOption(optText) {
+        const ta = document.getElementById("doc-instructions-input");
+        const cur = (ta.value || "").trim();
+        if (!cur) {
+            ta.value = optText;
+        } else if (!cur.toLowerCase().includes(optText.toLowerCase())) {
+            ta.value = cur + ", " + optText;
+        }
+    }
+
+    function handleDocServiceFileSelect(input) {
+        if (!input.files || input.files.length === 0) return;
+        const file = input.files[0];
+        docServiceUploading = true;
+        document.getElementById("doc-file-status").innerText = "Uploading: " + file.name + "...";
+        const formData = new FormData();
+        formData.append("file", file);
+
+        fetch("/api/orders/upload-customization-file", {
+            method: "POST",
+            body: formData
+        })
+        .then(res => res.json())
+        .then(data => {
+            docServiceUploading = false;
+            if (data.success) {
+                uploadedDocServicePath = data.file_path;
+                uploadedDocServiceType = data.file_type || (data.file_path.endsWith(".pdf") ? "pdf" : "image");
+                document.getElementById("doc-file-status").innerText = "Uploaded: " + file.name + " ✅";
+                const box = document.getElementById("doc-file-preview-box");
+                const thumb = document.getElementById("doc-preview-thumb");
+                const pdfIco = document.getElementById("doc-preview-pdf-icon");
+                document.getElementById("doc-preview-filename").innerText = file.name;
+                if (uploadedDocServiceType === "pdf") {
+                    thumb.style.display = "none";
+                    pdfIco.style.display = "flex";
+                } else {
+                    pdfIco.style.display = "none";
+                    thumb.src = uploadedDocServicePath;
+                    thumb.style.display = "block";
+                }
+                box.style.display = "flex";
+                showAestheticToast("Document/Photo upload ho gaya!", "success");
+            } else {
+                uploadedDocServicePath = null;
+                document.getElementById("doc-file-status").innerText = "Upload failed: " + (data.error || "Error");
+                showAestheticToast(data.error || "Upload failed.", "error");
+            }
+        })
+        .catch(() => {
+            docServiceUploading = false;
+            uploadedDocServicePath = null;
+            document.getElementById("doc-file-status").innerText = "Upload connection error.";
+            showAestheticToast("Upload connection error.", "error");
+        });
+    }
+
+    function saveDocServiceToCart() {
+        if (docServiceUploading) {
+            showAestheticToast("File abhi upload ho rahi hai, 2 second rukein...", "info");
+            return;
+        }
+        if (!uploadedDocServicePath) {
+            showAestheticToast("Pehle apna Document ya Photo upload karein!", "error");
+            return;
+        }
+        const prodId = parseInt(document.getElementById("doc-modal-prod-id").value, 10);
+        const copies = Math.max(1, Math.min(500, parseInt(document.getElementById("doc-copies-input").value || "1", 10) || 1));
+        const instructions = (document.getElementById("doc-instructions-input").value || "").trim();
+        const prod = findProductById(prodId);
+        if (!prod) return;
+
+        const typeLabel = uploadedDocServiceType === "pdf" ? "PDF" : "Photo";
+        cart[prodId] = {
+            id: prodId,
+            name: prod.name,
+            price: prod.price,
+            quantity: copies,
+            shop_id: prod.shop_id || 1,
+            is_available: prod.is_available !== undefined ? prod.is_available : 1,
+            custom_text: `${copies} Copies (${typeLabel})`,
+            custom_instructions: instructions || null,
+            custom_image_path: uploadedDocServicePath
+        };
+
+        updateCartUI();
+        triggerCartHighlight();
+        closeDocServiceModal();
+        closeProductDetailModal();
+        showAestheticToast(`${prod.name} (${copies} copies) bag me add ho gaya!`, "success");
     }
 
     // Tab Screen Switcher Function
@@ -2388,6 +2612,7 @@ html, body {
     function techCategoryLabel(shop) {
         if (shop.display_label && shop.display_label.trim()) return shop.display_label.trim();
         const c = (shop.category || '').toUpperCase();
+        if (c.includes('PRINT') || c.includes('PHOTOCOPY') || c.includes('PASSPORT')) return 'Print & Passport Photo 🖨️';
         if (c.includes('TECH') || c.includes('GADGET')) return 'Gadgets & Accessories 💻';
         if (c.includes('ROBOT') || c.includes('ELECTRIC') || c.includes('ELECTRON')) return 'Electronics & Robotics 🤖';
         if (c.includes('MOBILE')) return 'Mobiles & Phones 📱';

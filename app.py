@@ -3905,17 +3905,36 @@ def upload_customization_file():
     if 'file' not in request.files:
         return jsonify({'success': False, 'error': 'No file uploaded'}), 400
     file = request.files['file']
-    if file.filename == '':
+    if not file or file.filename == '':
         return jsonify({'success': False, 'error': 'No file selected'}), 400
-    if file and allowed_file(file.filename):
-        os.makedirs(CUSTOM_UPLOAD_FOLDER, exist_ok=True)
+    ext = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
+    os.makedirs(CUSTOM_UPLOAD_FOLDER, exist_ok=True)
+    if ext == 'pdf':
+        raw_bytes = file.read()
+        if not raw_bytes or not raw_bytes.lstrip().startswith(b'%PDF-'):
+            return jsonify({'success': False, 'error': 'Valid PDF file upload karein.'}), 400
+        pdf_name = f"doc_{uuid.uuid4().hex[:12]}_{int(ist_now().timestamp())}.pdf"
+        with open(os.path.join(CUSTOM_UPLOAD_FOLDER, pdf_name), 'wb') as out:
+            out.write(raw_bytes)
+        return jsonify({
+            'success': True,
+            'file_path': f"/static/uploads/customizations/{pdf_name}",
+            'file_type': 'pdf',
+            'file_name': file.filename[:80]
+        })
+    if allowed_file(file.filename):
         unique_name = f"custom_{uuid.uuid4().hex[:12]}_{int(ist_now().timestamp())}.jpg"
-        saved_filename = optimize_and_save_image(file, CUSTOM_UPLOAD_FOLDER, unique_name, max_size=(800, 800), quality=75)
+        saved_filename = optimize_and_save_image(file, CUSTOM_UPLOAD_FOLDER, unique_name, max_size=(2000, 2000), quality=88)
         if not saved_filename:
             return jsonify({'success': False, 'error': 'Invalid image file'}), 400
         file_path = f"/static/uploads/customizations/{saved_filename}"
-        return jsonify({'success': True, 'file_path': file_path})
-    return jsonify({'success': False, 'error': 'Invalid file format'}), 400
+        return jsonify({
+            'success': True,
+            'file_path': file_path,
+            'file_type': 'image',
+            'file_name': file.filename[:80]
+        })
+    return jsonify({'success': False, 'error': 'Sirf PDF ya Image (JPG/PNG/WEBP) files allowed hain.'}), 400
 
 @app.route('/api/admin/payments/pending', methods=['GET'])
 def get_pending_payments():

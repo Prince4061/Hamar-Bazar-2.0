@@ -3692,9 +3692,14 @@
                     <input type="text" id="modal-shop-image-url" class="form-input-custom" style="width: 100%;" placeholder="e.g. https://example.com/image.png">
                 </div>
 
-                <div class="form-group-custom" style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
-                    <input type="checkbox" id="modal-shop-customizable" style="width: 18px; height: 18px; cursor: pointer;">
-                    <label for="modal-shop-customizable" class="form-label-custom" style="margin-bottom: 0; cursor: pointer; font-weight: 700; color: var(--text-primary);">Enable User Customizations (e.g. name printing, art/cake text)</label>
+                <div class="form-group-custom" style="margin-top: 10px;">
+                    <label for="modal-shop-customizable" class="form-label-custom" style="font-weight: 700; color: var(--primary-accent);">Customer Ordering / Service Mode</label>
+                    <select id="modal-shop-customizable" class="form-input-custom" style="width: 100%;">
+                        <option value="0">Normal Store (Direct Add to Cart)</option>
+                        <option value="1">Gift / Cake Customization (Message + Optional Photo)</option>
+                        <option value="2">📄 Document / Photo Service (Upload PDF/Photo + Number of Copies)</option>
+                    </select>
+                    <small style="display:block; margin-top:4px; color:var(--text-secondary); font-size:0.74rem;">Photocopy, Printout, Passport Photo, Lamination jaisi services ke liye Option 2 chunein.</small>
                 </div>
 
                 <div style="margin-top: 14px; padding: 12px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 10px;">
@@ -5172,6 +5177,7 @@
                         <span class="status-badge ${(s.storefront || 'DAILY').toUpperCase() === 'TECH' ? 'badge-pending' : 'badge-delivered'}" style="font-weight:700;">
                             ${(s.storefront || 'DAILY').toUpperCase() === 'TECH' ? '💻 Tech Tab' : '🏠 Daily Needs'}
                         </span>
+                        ${Number(s.is_customizable) === 2 ? `<div style="font-size:0.7rem; color:#0284c7; font-weight:700; margin-top:3px;">📄 Doc / Photo Service</div>` : (Number(s.is_customizable) === 1 ? `<div style="font-size:0.7rem; color:#7c3aed; font-weight:700; margin-top:3px;">🎨 Custom Print</div>` : '')}
                         ${s.display_label ? `<div style="font-size:0.72rem; color:var(--text-secondary); margin-top:3px;">"${escapeHtmlAdmin(s.display_label)}"</div>` : ''}
                     </td>
                     <td data-label="Password" style="font-family:monospace; font-weight:700; color:var(--text-secondary);">••••••</td>
@@ -5845,7 +5851,7 @@
             document.getElementById("modal-shop-extra-delivery").value = "0.0";
             document.getElementById("modal-shop-password").value = "";
             document.getElementById("modal-shop-image-url").value = "";
-            document.getElementById("modal-shop-customizable").checked = false;
+            document.getElementById("modal-shop-customizable").value = "0";
             document.getElementById("modal-shop-storefront").value = "DAILY";
             document.getElementById("modal-shop-display-label").value = "";
             document.getElementById("modal-shop-schedule-enabled").checked = false;
@@ -5932,7 +5938,7 @@
             document.getElementById("modal-shop-display-label").value = displayLabel;
             document.getElementById("modal-shop-image-url").value = imagePath;
             document.getElementById("modal-shop-extra-delivery").value = extraDelivery;
-            document.getElementById("modal-shop-customizable").checked = (isCustomizable === 1);
+            document.getElementById("modal-shop-customizable").value = String(Number(isCustomizable) || 0);
             document.getElementById("modal-shop-schedule-enabled").checked = schedEnabled;
             document.getElementById("modal-shop-open-time").value = openTime;
             document.getElementById("modal-shop-close-time").value = closeTime;
@@ -5967,7 +5973,7 @@
                 return;
             }
             
-            const isCustomizable = document.getElementById("modal-shop-customizable").checked ? 1 : 0;
+            const isCustomizable = parseInt(document.getElementById("modal-shop-customizable").value || "0", 10) || 0;
             
             const formData = new FormData();
             formData.append("shop_name", name);
