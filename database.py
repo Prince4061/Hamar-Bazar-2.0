@@ -100,12 +100,27 @@ def init_db():
         is_approved INTEGER DEFAULT 1,
         password TEXT,
         image_path TEXT,
-        is_customizable INTEGER DEFAULT 0
+        is_customizable INTEGER DEFAULT 0,
+        schedule_enabled INTEGER DEFAULT 0,
+        open_time TEXT,
+        close_time TEXT
     )
     ''')
     
     try:
         cursor.execute("ALTER TABLE shops ADD COLUMN is_approved INTEGER DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE shops ADD COLUMN schedule_enabled INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE shops ADD COLUMN open_time TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE shops ADD COLUMN close_time TEXT")
     except sqlite3.OperationalError:
         pass
     

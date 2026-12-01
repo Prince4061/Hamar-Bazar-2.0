@@ -2101,9 +2101,21 @@
                 </div>
 
                 <div class="dashboard-card">
-                    <div class="card-header-row">
-                        <h3 class="card-title-text"><i data-lucide="store"></i> Exclusive Vendor Partners</h3>
-                        <button class="btn-custom btn-custom-primary" onclick="openAddShopModal()"><i data-lucide="plus"></i> Add Category / Shop</button>
+                    <div class="card-header-row" style="flex-wrap: wrap; gap: 12px;">
+                        <div>
+                            <h3 class="card-title-text"><i data-lucide="store"></i> Exclusive Vendor Partners</h3>
+                            <div id="vendors-status-summary" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:0.78rem; font-weight:700;"></div>
+                        </div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <input type="text" id="vendor-search-input" class="form-input-custom" placeholder="Search shop/category..." style="padding:7px 12px; font-size:0.82rem; min-width:190px;" oninput="applyVendorsFilter()">
+                            <select id="vendor-status-filter" class="form-select-custom" style="padding:7px 10px; font-size:0.82rem;" onchange="applyVendorsFilter()">
+                                <option value="all">All Shops</option>
+                                <option value="open">Open Now</option>
+                                <option value="scheduled">Closed by Schedule</option>
+                                <option value="disabled">Disabled (Manual)</option>
+                            </select>
+                            <button class="btn-custom btn-custom-primary" onclick="openAddShopModal()"><i data-lucide="plus"></i> Add Category / Shop</button>
+                        </div>
                     </div>
                     
                     <div class="table-responsive-wrapper">
@@ -2122,6 +2134,7 @@
                                     <th>Orders Completed</th>
                                     <th>Acceptance Rate</th>
                                     <th>Avg. Rating</th>
+                                    <th>Schedule (IST)</th>
                                     <th>Operational status</th>
                                     <th>Actions Control</th>
                                 </tr>
@@ -3683,10 +3696,78 @@
                     <input type="checkbox" id="modal-shop-customizable" style="width: 18px; height: 18px; cursor: pointer;">
                     <label for="modal-shop-customizable" class="form-label-custom" style="margin-bottom: 0; cursor: pointer; font-weight: 700; color: var(--text-primary);">Enable User Customizations (e.g. name printing, art/cake text)</label>
                 </div>
+
+                <div style="margin-top: 14px; padding: 12px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 10px;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <input type="checkbox" id="modal-shop-schedule-enabled" style="width: 17px; height: 17px; cursor: pointer;" onchange="toggleShopModalScheduleInputs()">
+                        <label for="modal-shop-schedule-enabled" class="form-label-custom" style="margin-bottom: 0; cursor: pointer; font-weight: 700; color: var(--primary-accent);">⏰ Daily Auto-Schedule (IST Time)</label>
+                    </div>
+                    <div id="modal-shop-schedule-fields" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; opacity: 0.6;">
+                        <div>
+                            <label class="form-label-custom" style="font-size: 0.78rem;">Khulne ka Samay (Open)</label>
+                            <input type="time" id="modal-shop-open-time" class="form-input-custom" style="width: 100%;" value="09:00">
+                        </div>
+                        <div>
+                            <label class="form-label-custom" style="font-size: 0.78rem;">Band hone ka Samay (Close)</label>
+                            <input type="time" id="modal-shop-close-time" class="form-input-custom" style="width: 100%;" value="21:00">
+                        </div>
+                    </div>
+                    <small style="display:block; margin-top:6px; color:var(--text-secondary); font-size:0.74rem;">Schedule ON hone par is samay ke bahar customers ko shop &amp; products nahi dikhenge.</small>
+                </div>
             </div>
             <div class="modal-popup-footer">
                 <button class="btn-custom btn-custom-secondary" onclick="closeShopModal()">Cancel</button>
                 <button class="btn-custom btn-custom-primary" onclick="saveShopCategory()">Save Shop Category</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- QUICK SHOP SCHEDULE MODAL -->
+    <div class="modal-popup-overlay" id="shop-schedule-modal" style="display: none;">
+        <div class="modal-popup-card" style="max-width: 440px;">
+            <div class="modal-popup-header">
+                <h3 id="sched-modal-title">⏰ Shop Timing Schedule</h3>
+                <button class="drawer-close" onclick="closeScheduleShopModal()"><i data-lucide="x"></i></button>
+            </div>
+            <div class="modal-popup-body">
+                <input type="hidden" id="sched-shop-id">
+                <div id="sched-shop-subtitle" style="font-weight:700; font-size:0.95rem; color:var(--primary-accent); margin-bottom:12px;"></div>
+
+                <div style="display:flex; align-items:center; justify-content:space-between; padding:10px 12px; background:#f8fafc; border:1px solid var(--border-color); border-radius:10px; margin-bottom:14px;">
+                    <div>
+                        <div style="font-weight:700; font-size:0.88rem; color:var(--text-primary);">Auto-Schedule Enable</div>
+                        <div style="font-size:0.75rem; color:var(--text-secondary);">Sirf set time ke andar customers ko products dikhenge</div>
+                    </div>
+                    <input type="checkbox" id="sched-enabled-toggle" style="width:20px; height:20px; cursor:pointer;">
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+                    <div class="form-group-custom" style="margin-bottom:0;">
+                        <label class="form-label-custom">Open Time (IST)</label>
+                        <input type="time" id="sched-open-time" class="form-input-custom" style="width:100%;" value="09:00">
+                    </div>
+                    <div class="form-group-custom" style="margin-bottom:0;">
+                        <label class="form-label-custom">Close Time (IST)</label>
+                        <input type="time" id="sched-close-time" class="form-input-custom" style="width:100%;" value="21:00">
+                    </div>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                    <div style="font-size:0.75rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Quick Presets:</div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('08:00','21:00',true)">8 AM – 9 PM</button>
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('09:00','21:00',true)">9 AM – 9 PM</button>
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('10:00','22:00',true)">10 AM – 10 PM</button>
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('16:00','23:00',true)">4 PM – 11 PM</button>
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('18:00','02:00',true)">6 PM – 2 AM</button>
+                        <button type="button" class="btn-custom btn-custom-secondary" style="padding:4px 9px; font-size:0.74rem; margin:0;" onclick="applySchedulePreset('','',false)">Manual (No Schedule)</button>
+                    </div>
+                </div>
+                <small style="display:block; color:var(--text-secondary); font-size:0.74rem;">Note: Night shops (jaise 6 PM – 2 AM) bhi supported hain. Kisi bhi waqt manual Enable/Disable button se turant override kar sakte hain.</small>
+            </div>
+            <div class="modal-popup-footer">
+                <button class="btn-custom btn-custom-secondary" onclick="closeScheduleShopModal()">Cancel</button>
+                <button class="btn-custom btn-custom-primary" onclick="saveScheduleShopModal()">Save Schedule</button>
             </div>
         </div>
     </div>
@@ -4990,16 +5071,83 @@
             });
         }
 
+        function formatTime12h(hhmm) {
+            if (!hhmm || !String(hhmm).includes(':')) return '';
+            const parts = String(hhmm).split(':');
+            const hh = parseInt(parts[0], 10);
+            const mm = parts[1] || '00';
+            if (isNaN(hh)) return hhmm;
+            const suffix = hh < 12 ? 'AM' : 'PM';
+            const h12 = (hh % 12) || 12;
+            return `${h12}:${mm} ${suffix}`;
+        }
+
+        let _allVendorShopsCache = [];
+
+        function applyVendorsFilter() {
+            renderVendorsTable(_allVendorShopsCache, true);
+        }
+
         // Render Vendors Table
-        function renderVendorsTable(shops) {
-            try { renderCategoryReorderPills(shops); } catch(e) { console.error(e); }
+        function renderVendorsTable(shops, skipCacheUpdate = false) {
+            if (!skipCacheUpdate) {
+                _allVendorShopsCache = Array.isArray(shops) ? shops : [];
+                try { renderCategoryReorderPills(_allVendorShopsCache); } catch(e) { console.error(e); }
+            }
+            const allShops = _allVendorShopsCache;
+
+            // Update live summary counts
+            const summaryEl = document.getElementById("vendors-status-summary");
+            if (summaryEl) {
+                const openCount = allShops.filter(s => s.is_open_now).length;
+                const schedClosedCount = allShops.filter(s => s.closed_reason === 'scheduled').length;
+                const disabledCount = allShops.filter(s => !s.is_active).length;
+                summaryEl.innerHTML = `
+                    <span class="status-badge badge-delivered">🟢 Open Now: ${openCount}</span>
+                    <span class="status-badge badge-pending">🕒 Scheduled Closed: ${schedClosedCount}</span>
+                    <span class="status-badge badge-failed">🔴 Disabled: ${disabledCount}</span>
+                `;
+            }
+
+            const q = ((document.getElementById("vendor-search-input") || {}).value || "").trim().toLowerCase();
+            const statusFilter = ((document.getElementById("vendor-status-filter") || {}).value || "all");
+            const filtered = allShops.filter(s => {
+                if (q) {
+                    const hay = `${s.shop_name || ''} ${s.category || ''} ${s.display_label || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                if (statusFilter === 'open' && !s.is_open_now) return false;
+                if (statusFilter === 'scheduled' && s.closed_reason !== 'scheduled') return false;
+                if (statusFilter === 'disabled' && s.is_active) return false;
+                return true;
+            });
+
             const container = document.getElementById("vendors-performance-rows");
             if (!container) return;
             container.innerHTML = "";
+
+            if (filtered.length === 0) {
+                container.innerHTML = `<tr><td colspan="15" style="text-align:center; padding:24px; color:var(--text-secondary);">Koi matching shop nahi mili.</td></tr>`;
+                return;
+            }
             
-            shops.forEach((s, idx) => {
-                const isFirst = idx === 0;
-                const isLast = idx === shops.length - 1;
+            filtered.forEach((s) => {
+                const fullIdx = allShops.findIndex(x => x.shop_id === s.shop_id);
+                const isFirst = fullIdx === 0;
+                const isLast = fullIdx === allShops.length - 1;
+                const hasTiming = !!(s.open_time && s.close_time);
+                const timingText = hasTiming ? `${formatTime12h(s.open_time)} – ${formatTime12h(s.close_time)}` : 'Always (Manual)';
+                const isSchedClosed = !!(s.is_active && s.schedule_enabled && !s.is_open_now);
+
+                let statusBadgeHtml = '';
+                if (s.is_open_now) {
+                    statusBadgeHtml = `<span class="status-badge badge-delivered">🟢 Open Now</span>`;
+                } else if (s.closed_reason === 'scheduled') {
+                    statusBadgeHtml = `<span class="status-badge badge-pending" title="Outside scheduled hours">🕒 Closed (Opens ${escapeHtmlAdmin(formatTime12h(s.open_time))})</span>`;
+                } else {
+                    statusBadgeHtml = `<span class="status-badge badge-failed">🔴 Disabled</span>`;
+                }
+
                 const tr = document.createElement("tr");
                 tr.dataset.shopId = s.shop_id; // used by global search jump-highlight
                 tr.innerHTML = `
@@ -5011,7 +5159,7 @@
                             <button class="btn-custom btn-custom-secondary" style="padding:3px 7px; font-weight:800; border-radius:6px; font-size:0.8rem; margin:0;" onclick="moveCategoryOrder(${s.shop_id}, 'down')" title="Move Category Down ⬇️" ${isLast ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>
                                 ⬇️
                             </button>
-                            <span style="font-size:0.75rem; font-weight:700; color:var(--primary-accent); margin-left:4px;">#${idx + 1}</span>
+                            <span style="font-size:0.75rem; font-weight:700; color:var(--primary-accent); margin-left:4px;">#${fullIdx + 1}</span>
                         </div>
                     </td>
                     <td data-label="Shop ID" style="font-weight:700;">#SHP${s.shop_id}</td>
@@ -5037,15 +5185,27 @@
                     <td data-label="Orders Completed" style="font-weight:600;">${s.success_orders}</td>
                     <td data-label="Acceptance Rate" style="font-weight:600; color:var(--emerald-green);">${s.acceptance_rate}%</td>
                     <td data-label="Avg. Rating" style="font-weight:700; color:#d97706; display:inline-flex; align-items:center; gap:3px; margin-top:4px;"><i data-lucide="star" style="width:14px; height:14px; fill:#d97706;"></i> ${s.avg_rating}</td>
-                    <td data-label="Status">
-                        <span class="status-badge ${s.is_active ? 'badge-delivered' : 'badge-failed'}">
-                            ${s.is_active ? 'Online' : 'Disabled'}
-                        </span>
+                    <td data-label="Schedule (IST)">
+                        <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
+                            <span style="font-size:0.78rem; font-weight:700; color:var(--text-primary);">${escapeHtmlAdmin(timingText)}</span>
+                            <button class="btn-custom btn-custom-secondary" style="padding:3px 8px; font-size:0.72rem; margin:0;" onclick="openScheduleShopModal(${s.shop_id})">
+                                ⏰ ${s.schedule_enabled ? 'Edit Time (Auto ON)' : (hasTiming ? 'Resume / Edit Time' : 'Set Time')}
+                            </button>
+                        </div>
                     </td>
+                    <td data-label="Status">${statusBadgeHtml}</td>
                     <td data-label="Actions Control">
-                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                             <input type="checkbox" id="vendor-toggle-${s.shop_id}" class="toggle-switch-input" ${s.is_active ? 'checked' : ''} onchange="handleVendorToggle(${s.shop_id}, this.checked)">
-                            <label for="vendor-toggle-${s.shop_id}" class="toggle-switch-label"></label>
+                            <label for="vendor-toggle-${s.shop_id}" class="toggle-switch-label" title="${s.is_active ? 'Disable shop' : 'Enable shop'}"></label>
+                            <button class="btn-custom" style="padding:4px 9px; font-size:0.74rem; margin:0; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:${s.is_active ? '#fef2f2; color:#dc2626' : '#ecfdf5; color:#059669'};" onclick="handleVendorToggle(${s.shop_id}, ${s.is_active ? 'false' : 'true'})">
+                                ${s.is_active ? 'Disable' : 'Enable'}
+                            </button>
+                            ${isSchedClosed ? `
+                                <button class="btn-custom" style="padding:4px 9px; font-size:0.74rem; margin:0; background:#16a34a; color:white; border:none; border-radius:6px; font-weight:700; cursor:pointer;" onclick="forceOpenScheduledShop(${s.shop_id})" title="Abhi turant customers ke liye open karein (schedule pause hoga)">
+                                    Open Now
+                                </button>
+                            ` : ''}
                             <button class="btn-custom btn-custom-secondary" style="padding:4px 8px; font-size:0.75rem; margin:0;" onclick="openEditShopModal(${s.shop_id}, '${escapeHtmlAdmin((s.shop_name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"))}', '${escapeHtmlAdmin((s.category || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"))}', ${s.commission_pct}, '')"><i data-lucide="edit-2" style="width:12px; height:12px;"></i> Credentials</button>
                             ${!s.is_active ? `
                                 <button class="btn-custom" style="padding:4px 8px; font-size:0.75rem; margin:0; background-color:#ef4444; color:white; border:none; border-radius:4px; font-weight:600; cursor:pointer;" onclick="deleteDisabledShopCategory(${s.shop_id}, '${escapeHtmlAdmin((s.shop_name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"))}')" title="Delete Category & Products">
@@ -5105,25 +5265,105 @@
             });
         }
 
-        // Vendor Toggle handler
+        // Vendor Toggle handler (instant 1-click enable/disable)
         function handleVendorToggle(shopId, isChecked) {
             const state = isChecked ? 1 : 0;
-            const message = isChecked ? "Enable contract with this exclusive vendor?" : "Disable this shop? Users will not be able to order from this catalog.";
-            
-            aestheticConfirm(message, () => {
-                fetch(`/api/admin/shops/${shopId}/toggle`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ is_active: state })
-                })
-                .then(res => res.json())
-                .then(data => {
-                    showAestheticToast(data.message, "success");
-                    loadAllAnalytics(false);
-                });
-            }, () => {
-                document.getElementById(`vendor-toggle-${shopId}`).checked = !isChecked;
+            fetch(`/api/admin/shops/${shopId}/toggle`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_active: state })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    showAestheticToast(data.error, "error");
+                    const el = document.getElementById(`vendor-toggle-${shopId}`);
+                    if (el) el.checked = !isChecked;
+                    return;
+                }
+                showAestheticToast(data.message, data.is_open_now ? "success" : "info");
+                loadAllAnalytics(false);
+            })
+            .catch(() => {
+                const el = document.getElementById(`vendor-toggle-${shopId}`);
+                if (el) el.checked = !isChecked;
+                showAestheticToast("Failed to update shop status.", "error");
             });
+        }
+
+        function forceOpenScheduledShop(shopId) {
+            fetch(`/api/admin/shops/${shopId}/toggle`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_active: 1, override_schedule: true })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    showAestheticToast(data.error, "error");
+                    return;
+                }
+                showAestheticToast(data.message + " (Auto-schedule paused)", "success");
+                loadAllAnalytics(false);
+            })
+            .catch(() => showAestheticToast("Failed to open shop.", "error"));
+        }
+
+        function openScheduleShopModal(shopId) {
+            const s = _allVendorShopsCache.find(x => x.shop_id === shopId) ||
+                      ((analyticsData && analyticsData.shops_performance) ? analyticsData.shops_performance.find(x => x.shop_id === shopId) : null);
+            if (!s) return;
+            document.getElementById("sched-shop-id").value = shopId;
+            document.getElementById("sched-shop-subtitle").innerText = `${s.shop_name} (${s.category})`;
+            document.getElementById("sched-enabled-toggle").checked = !!s.schedule_enabled;
+            document.getElementById("sched-open-time").value = s.open_time || "09:00";
+            document.getElementById("sched-close-time").value = s.close_time || "21:00";
+            document.getElementById("shop-schedule-modal").style.display = "flex";
+        }
+
+        function closeScheduleShopModal() {
+            document.getElementById("shop-schedule-modal").style.display = "none";
+        }
+
+        function applySchedulePreset(openT, closeT, enabled) {
+            document.getElementById("sched-enabled-toggle").checked = !!enabled;
+            if (openT) document.getElementById("sched-open-time").value = openT;
+            if (closeT) document.getElementById("sched-close-time").value = closeT;
+            if (!enabled && !openT && !closeT) {
+                document.getElementById("sched-open-time").value = "";
+                document.getElementById("sched-close-time").value = "";
+            }
+        }
+
+        function saveScheduleShopModal() {
+            const shopId = document.getElementById("sched-shop-id").value;
+            const scheduleEnabled = document.getElementById("sched-enabled-toggle").checked ? 1 : 0;
+            const openTime = document.getElementById("sched-open-time").value.trim();
+            const closeTime = document.getElementById("sched-close-time").value.trim();
+            if (scheduleEnabled && (!openTime || !closeTime)) {
+                showAestheticToast("Auto-Schedule ON karne ke liye Open Time aur Close Time dono chunein.", "error");
+                return;
+            }
+            fetch(`/api/admin/shops/${shopId}/schedule`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    schedule_enabled: scheduleEnabled,
+                    open_time: openTime,
+                    close_time: closeTime
+                })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    showAestheticToast(data.error, "error");
+                    return;
+                }
+                showAestheticToast(data.message, "success");
+                closeScheduleShopModal();
+                loadAllAnalytics(false);
+            })
+            .catch(() => showAestheticToast("Failed to save schedule.", "error"));
         }
 
         // Render Riders Table
@@ -5590,6 +5830,12 @@
             document.getElementById("product-modal").style.display = "flex";
         }
 
+        function toggleShopModalScheduleInputs() {
+            const checked = document.getElementById("modal-shop-schedule-enabled").checked;
+            const fields = document.getElementById("modal-shop-schedule-fields");
+            if (fields) fields.style.opacity = checked ? "1" : "0.6";
+        }
+
         function openAddShopModal() {
             document.getElementById("shop-modal-title").innerText = "Add New Category / Shop";
             document.getElementById("modal-shop-id").value = "";
@@ -5602,6 +5848,10 @@
             document.getElementById("modal-shop-customizable").checked = false;
             document.getElementById("modal-shop-storefront").value = "DAILY";
             document.getElementById("modal-shop-display-label").value = "";
+            document.getElementById("modal-shop-schedule-enabled").checked = false;
+            document.getElementById("modal-shop-open-time").value = "09:00";
+            document.getElementById("modal-shop-close-time").value = "21:00";
+            toggleShopModalScheduleInputs();
             document.getElementById("shop-modal").style.display = "flex";
         }
 
@@ -5662,6 +5912,9 @@
             let extraDelivery = 0.0;
             let storefront = "DAILY";
             let displayLabel = "";
+            let schedEnabled = false;
+            let openTime = "09:00";
+            let closeTime = "21:00";
             if (analyticsData && analyticsData.shops_performance) {
                 const s = analyticsData.shops_performance.find(x => x.shop_id === shopId);
                 if (s) {
@@ -5670,6 +5923,9 @@
                     extraDelivery = s.extra_delivery_fee || 0.0;
                     storefront = (s.storefront || "DAILY").toUpperCase();
                     displayLabel = s.display_label || "";
+                    schedEnabled = !!s.schedule_enabled;
+                    openTime = s.open_time || "09:00";
+                    closeTime = s.close_time || "21:00";
                 }
             }
             document.getElementById("modal-shop-storefront").value = storefront === "TECH" ? "TECH" : "DAILY";
@@ -5677,6 +5933,10 @@
             document.getElementById("modal-shop-image-url").value = imagePath;
             document.getElementById("modal-shop-extra-delivery").value = extraDelivery;
             document.getElementById("modal-shop-customizable").checked = (isCustomizable === 1);
+            document.getElementById("modal-shop-schedule-enabled").checked = schedEnabled;
+            document.getElementById("modal-shop-open-time").value = openTime;
+            document.getElementById("modal-shop-close-time").value = closeTime;
+            toggleShopModalScheduleInputs();
             
             document.getElementById("shop-modal").style.display = "flex";
         }
@@ -5693,9 +5953,17 @@
             const extraDelivery = document.getElementById("modal-shop-extra-delivery").value || "0.0";
             const password = document.getElementById("modal-shop-password").value.trim();
             const imageUrl = document.getElementById("modal-shop-image-url").value.trim();
+            const scheduleEnabled = document.getElementById("modal-shop-schedule-enabled").checked ? 1 : 0;
+            const openTime = document.getElementById("modal-shop-open-time").value.trim();
+            const closeTime = document.getElementById("modal-shop-close-time").value.trim();
             
-            if (!name || !category || !password) {
-                showAestheticToast("Shop Name, Category Code, and Password are required.", "error");
+            const isEdit = id ? true : false;
+            if (!name || !category || (!isEdit && !password)) {
+                showAestheticToast(isEdit ? "Shop Name and Category Code are required." : "Shop Name, Category Code, and Password are required.", "error");
+                return;
+            }
+            if (scheduleEnabled && (!openTime || !closeTime)) {
+                showAestheticToast("Schedule ON karne ke liye Open Time aur Close Time dono chunein.", "error");
                 return;
             }
             
@@ -5710,11 +5978,13 @@
             formData.append("is_customizable", isCustomizable);
             formData.append("storefront", document.getElementById("modal-shop-storefront").value || "DAILY");
             formData.append("display_label", document.getElementById("modal-shop-display-label").value.trim());
+            formData.append("schedule_enabled", scheduleEnabled);
+            formData.append("open_time", openTime);
+            formData.append("close_time", closeTime);
             if (imageUrl) {
                 formData.append("shop_image_url", imageUrl);
             }
             
-            const isEdit = id ? true : false;
             const url = isEdit ? `/api/admin/shops/${id}/update` : '/api/admin/shops/add';
             const text = isEdit ? "Updating exclusive shop credentials..." : "Creating exclusive shop category...";
             

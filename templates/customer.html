@@ -2685,8 +2685,36 @@ html, body {
         initBackButtonTrap();
     });
  
+    function refreshOpenShopsLive() {
+        fetch('/api/shops')
+            .then(res => res.json())
+            .then(latestShops => {
+                if (!Array.isArray(latestShops)) return;
+                const prevIds = (shopsCache || []).map(s => s.id).join(',');
+                const nextIds = latestShops.map(s => s.id).join(',');
+                if (prevIds !== nextIds) {
+                    shopsCache = latestShops;
+                    try { loadCategories(); } catch (e) {}
+                    try { loadTechCategories(); } catch (e) {}
+                    try { loadBanners(); } catch (e) {}
+                    try { updateCartUI(); } catch (e) {}
+                    if (currentShopId && !latestShops.some(s => s.id === currentShopId)) {
+                        const detailScreen = document.getElementById("screen-shop-detail");
+                        if (detailScreen && detailScreen.classList.contains("active")) {
+                            if (typeof showToast === 'function') {
+                                showToast("Yeh shop abhi band ho gayi hai.", "info");
+                            }
+                            goBackToHome();
+                        }
+                    }
+                }
+            })
+            .catch(() => {});
+    }
+
     function pollProductsAndCart() {
         loadPrescriptionHistory();
+        refreshOpenShopsLive();
 
         if (currentShopId) {
             const queryInput = document.getElementById("shop-product-search-input");
@@ -2843,6 +2871,10 @@ html, body {
                 `;
                 grid.appendChild(card);
             });
+
+            if (grid.children.length === 0) {
+                grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--text-secondary);padding:20px;font-weight:600;">Abhi koi dukaan khuli nahi hai. Kripya thodi der baad check karein.</div>';
+            }
             
             if (window.lucide) lucide.createIcons();
         });

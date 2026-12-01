@@ -1751,6 +1751,90 @@ def admin_view():
 # REST APIs
 # -------------------------------------------------------------
 
+# --- Shop Schedule & Availability Helpers ---
+
+def _parse_hhmm(val):
+    """Validate and normalize a 24h 'HH:MM' time string; return None if empty/invalid."""
+    s = str(val or '').strip()
+    if not s:
+        return None
+    m = re.match(r'^(\d{1,2}):(\d{2})$', s)
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return f"{hh:02d}:{mm:02d}"
+
+def _format_hhmm_12h(hhmm):
+    """Format 'HH:MM' as '9:00 AM' for user-facing messages."""
+    norm = _parse_hhmm(hhmm)
+    if not norm:
+        return ''
+    hh, mm = map(int, norm.split(':'))
+    suffix = 'AM' if hh < 12 else 'PM'
+    h12 = hh % 12 or 12
+    return f"{h12}:{mm:02d} {suffix}"
+
+def is_within_schedule(open_time, close_time, now_dt=None):
+    """Return True if current IST time falls inside [open_time, close_time)."""
+    o_norm = _parse_hhmm(open_time)
+    c_norm = _parse_hhmm(close_time)
+    if not o_norm or not c_norm:
+        return True
+    oh, om = map(int, o_norm.split(':'))
+    ch, cm = map(int, c_norm.split(':'))
+    open_min = oh * 60 + om
+    close_min = ch * 60 + cm
+    if open_min == close_min:
+        return True
+    now_dt = now_dt or ist_now()
+    now_min = now_dt.hour * 60 + now_dt.minute
+    if open_min < close_min:
+        return open_min <= now_min < close_min
+    # Overnight window (e.g. 18:00 -> 02:00)
+    return now_min >= open_min or now_min < close_min
+
+def get_shop_availability(shop_row, now_dt=None):
+    """Compute manual + scheduled availability state for a shop dict/sqlite3.Row."""
+    s = dict(shop_row) if shop_row is not None else {}
+    is_active = bool(int(s.get('is_active') or 0))
+    is_approved = (s.get('is_approved') is None) or (int(s.get('is_approved')) == 1)
+    schedule_enabled = bool(int(s.get('schedule_enabled') or 0))
+    open_time = _parse_hhmm(s.get('open_time'))
+    close_time = _parse_hhmm(s.get('close_time'))
+    has_valid_schedule = bool(schedule_enabled and open_time and close_time)
+    in_schedule = is_within_schedule(open_time, close_time, now_dt) if has_valid_schedule else True
+    is_open_now = is_active and is_approved and in_schedule
+    if not is_active:
+        closed_reason = 'disabled'
+    elif not is_approved:
+        closed_reason = 'unapproved'
+    elif not in_schedule:
+        closed_reason = 'scheduled'
+    else:
+        closed_reason = None
+    return {
+        'is_active': is_active,
+        'is_approved': is_approved,
+        'schedule_enabled': schedule_enabled,
+        'open_time': open_time,
+        'close_time': close_time,
+        'in_schedule': in_schedule,
+        'is_open_now': is_open_now,
+        'closed_reason': closed_reason,
+    }
+
+def get_open_shop_ids(cursor, now_dt=None):
+    """Return the set of shop IDs that are currently open (enabled, approved, and within schedule)."""
+    cursor.execute("SELECT id, is_active, is_approved, schedule_enabled, open_time, close_time FROM shops")
+    now_dt = now_dt or ist_now()
+    return {
+        row['id']
+        for row in cursor.fetchall()
+        if get_shop_availability(row, now_dt)['is_open_now']
+    }
+
 # --- Customer APIs ---
 
 @app.route('/api/shops', methods=['GET'])
@@ -1758,7 +1842,19 @@ def get_shops():
     db = get_db()
     cursor = db.cursor()
     cursor.execute("SELECT * FROM shops WHERE is_active = 1 ORDER BY display_order ASC, id ASC")
-    shops = [dict(row) for row in cursor.fetchall()]
+    now_dt = ist_now()
+    shops = []
+    for row in cursor.fetchall():
+        s = dict(row)
+        avail = get_shop_availability(s, now_dt)
+        if not avail['is_open_now']:
+            continue
+        s.pop('password', None)
+        s['open_time'] = avail['open_time']
+        s['close_time'] = avail['close_time']
+        s['schedule_enabled'] = 1 if avail['schedule_enabled'] else 0
+        s['is_open_now'] = True
+        shops.append(s)
     return jsonify(shops)
 
 def _is_staff_for_shop(shop_id=None):
@@ -1785,10 +1881,10 @@ def get_shop_products(shop_id):
     # Vendor view (inactive shop / out-of-stock items / cost prices) only for the owning vendor or admin
     is_vendor = request.args.get('view_type') == 'vendor' and _is_staff_for_shop(shop_id)
     if not is_vendor:
-        cursor.execute("SELECT is_active FROM shops WHERE id = ?", (shop_id,))
+        cursor.execute("SELECT id, is_active, is_approved, schedule_enabled, open_time, close_time FROM shops WHERE id = ?", (shop_id,))
         shop = cursor.fetchone()
-        if not shop or not shop['is_active']:
-            return jsonify({'error': 'Shop is inactive or not found.'}), 404
+        if not shop or not get_shop_availability(shop)['is_open_now']:
+            return jsonify({'error': 'Shop is currently closed or inactive.'}), 404
             
     if is_vendor:
         cursor.execute("SELECT * FROM products WHERE shop_id = ?", (shop_id,))
@@ -1817,10 +1913,21 @@ def search_products():
     limit = max(1, min(limit, 100))
     offset = (page - 1) * limit
     where_clauses = []
-    if not include_all:
-        where_clauses.append("products.is_available = TRUE")
-        where_clauses.append("(shops.is_approved = 1 OR shops.is_approved IS NULL)")
     params = []
+
+    if not include_all:
+        open_shop_ids = sorted(get_open_shop_ids(cursor))
+        if not open_shop_ids or (shop_id and shop_id not in open_shop_ids):
+            return jsonify({
+                'products': [],
+                'total': 0,
+                'page': page,
+                'limit': limit,
+                'has_more': False
+            })
+        where_clauses.append("products.is_available = TRUE")
+        where_clauses.append(f"shops.id IN ({','.join('?' for _ in open_shop_ids)})")
+        params.extend(open_shop_ids)
     
     if query:
         # Split query by spaces to support multi-word, out-of-order searches
@@ -1911,8 +2018,9 @@ def sync_products():
         return jsonify([])
         
     placeholders = ','.join('?' for _ in product_ids)
+    open_shop_ids = get_open_shop_ids(cursor)
     cursor.execute(f"SELECT id, name, price, mrp, is_available, shop_id, subcategory, description, image_path FROM products WHERE id IN ({placeholders})", product_ids)
-    products = [dict(row) for row in cursor.fetchall()]
+    products = [dict(row) for row in cursor.fetchall() if row['shop_id'] in open_shop_ids]
     return jsonify(products)
 
 def _is_public_http_url(url):
@@ -2098,14 +2206,27 @@ def place_order():
                 products_by_shop[s_id] = []
             products_by_shop[s_id].append(p)
 
-        # Check if the shops are active
+        # Check if the shops are active and currently open (within schedule)
         shop_ids = list(products_by_shop.keys())
         placeholders_shops = ','.join('?' for _ in shop_ids)
-        cursor.execute(f"SELECT id, is_active FROM shops WHERE id IN ({placeholders_shops})", shop_ids)
-        shops_info = {row['id']: row['is_active'] for row in cursor.fetchall()}
+        cursor.execute(
+            f"SELECT id, shop_name, is_active, is_approved, schedule_enabled, open_time, close_time FROM shops WHERE id IN ({placeholders_shops})",
+            shop_ids
+        )
+        shops_info = {row['id']: dict(row) for row in cursor.fetchall()}
+        now_dt = ist_now()
         for s_id in shop_ids:
-            if s_id not in shops_info or not shops_info[s_id]:
-                return jsonify({'error': f'The shop associated with your items is currently inactive or not found.'}), 400
+            shop_row = shops_info.get(s_id)
+            if not shop_row:
+                return jsonify({'error': 'The shop associated with your items was not found.'}), 400
+            avail = get_shop_availability(shop_row, now_dt)
+            if not avail['is_open_now']:
+                sname = shop_row.get('shop_name') or 'Shop'
+                if avail['closed_reason'] == 'scheduled' and avail['open_time']:
+                    open_lbl = _format_hhmm_12h(avail['open_time'])
+                    close_lbl = _format_hhmm_12h(avail['close_time'])
+                    return jsonify({'error': f"Dukaan '{sname}' abhi band hai. Khulne ka samay: {open_lbl} se {close_lbl}."}), 400
+                return jsonify({'error': f"Dukaan '{sname}' abhi band/disabled hai, isliye order place nahi ho sakta."}), 400
 
         # Delivery Fee & Grand Total settings
         cursor.execute("SELECT value FROM system_settings WHERE key = 'delivery_fee_flat'")
@@ -4433,7 +4554,8 @@ def get_admin_analytics():
     
     # 3. Shop-wise sales & ratings (Vendor Reputation Score, INT-010, ADMIN-001)
     cursor.execute('''
-        SELECT s.id as shop_id, s.shop_name, s.category, s.commission_pct, s.is_active, s.image_path, s.is_customizable, s.display_order, s.extra_delivery_fee, s.storefront, s.display_label,
+        SELECT s.id as shop_id, s.shop_name, s.category, s.commission_pct, s.is_active, s.is_approved, s.image_path, s.is_customizable, s.display_order, s.extra_delivery_fee, s.storefront, s.display_label,
+               COALESCE(s.schedule_enabled, 0) as schedule_enabled, s.open_time, s.close_time,
                COUNT(o.id) as total_orders,
                SUM(CASE WHEN o.status = 'DELIVERED' THEN o.total_amount ELSE 0 END) as sales,
                SUM(CASE WHEN o.status = 'DELIVERED' THEN 1 ELSE 0 END) as success_orders,
@@ -4444,12 +4566,19 @@ def get_admin_analytics():
         ORDER BY s.display_order ASC, s.id ASC
     ''')
     shops_performance = [dict(row) for row in cursor.fetchall()]
+    now_dt = ist_now()
     
     for sp in shops_performance:
         tot = sp['total_orders']
         sp['acceptance_rate'] = round((sp['success_orders'] / tot * 100), 1) if tot > 0 else 100.0
         sp['cancellation_rate'] = round((sp['failed_orders'] / tot * 100), 1) if tot > 0 else 0.0
         sp['avg_rating'] = round(4.0 + (sp['success_orders'] / tot * 0.9), 1) if tot > 0 else 5.0
+        avail = get_shop_availability(sp, now_dt)
+        sp['schedule_enabled'] = 1 if avail['schedule_enabled'] else 0
+        sp['open_time'] = avail['open_time']
+        sp['close_time'] = avail['close_time']
+        sp['is_open_now'] = avail['is_open_now']
+        sp['closed_reason'] = avail['closed_reason']
         
     # 4. Peak order hours (Heatmap visual, INT-006, ADMIN-001)
     cursor.execute('''
@@ -4740,6 +4869,9 @@ def admin_update_shop(shop_id):
     if storefront not in ('DAILY', 'TECH'):
         storefront = 'DAILY'
     display_label = (data.get('display_label', '') or '').strip() or None
+    schedule_enabled_raw = data.get('schedule_enabled')
+    open_time_raw = data.get('open_time')
+    close_time_raw = data.get('close_time')
     
     if not shop_name or not category:
         return jsonify({'error': 'Shop Name and Category Code are required.'}), 400
@@ -4751,10 +4883,21 @@ def admin_update_shop(shop_id):
     if cursor.fetchone():
         return jsonify({'error': f'Category/Shop with code "{category}" already exists.'}), 400
         
-    # Get current image path
-    cursor.execute("SELECT image_path FROM shops WHERE id = ?", (shop_id,))
+    # Get current image path and schedule defaults
+    cursor.execute("SELECT image_path, COALESCE(schedule_enabled, 0) AS schedule_enabled, open_time, close_time FROM shops WHERE id = ?", (shop_id,))
     current_shop = cursor.fetchone()
     image_path = current_shop['image_path'] if current_shop else '/static/images/grocery_basket.png'
+    schedule_enabled = int(current_shop['schedule_enabled']) if current_shop else 0
+    open_time = current_shop['open_time'] if current_shop else None
+    close_time = current_shop['close_time'] if current_shop else None
+    if schedule_enabled_raw is not None:
+        schedule_enabled = 1 if str(schedule_enabled_raw).strip().lower() in ('1', 'true', 'yes', 'on') else 0
+    if open_time_raw is not None:
+        open_time = _parse_hhmm(open_time_raw)
+    if close_time_raw is not None:
+        close_time = _parse_hhmm(close_time_raw)
+    if schedule_enabled and (not open_time or not close_time):
+        return jsonify({'error': 'Schedule ON karne ke liye Open Time aur Close Time dono zaroori hain.'}), 400
     
     # Handle image URL from form
     image_url = data.get('shop_image_url', '').strip()
@@ -4778,9 +4921,9 @@ def admin_update_shop(shop_id):
     try:
         cursor.execute('''
             UPDATE shops 
-            SET shop_name = ?, category = ?, commission_pct = ?, image_path = ?, is_customizable = ?, extra_delivery_fee = ?, storefront = ?, display_label = ?
+            SET shop_name = ?, category = ?, commission_pct = ?, image_path = ?, is_customizable = ?, extra_delivery_fee = ?, storefront = ?, display_label = ?, schedule_enabled = ?, open_time = ?, close_time = ?
             WHERE id = ?
-        ''', (shop_name, category, float(commission_pct), image_path, is_customizable, extra_delivery_fee, storefront, display_label, shop_id))
+        ''', (shop_name, category, float(commission_pct), image_path, is_customizable, extra_delivery_fee, storefront, display_label, schedule_enabled, open_time, close_time, shop_id))
         if password:
             # Blank password = keep the existing one (never silently wipe a vendor's login)
             cursor.execute("UPDATE shops SET password = ? WHERE id = ?", (generate_password_hash(password), shop_id))
@@ -4878,12 +5021,80 @@ def toggle_shop_active(shop_id):
     if session.get('role') != 'admin':
         return jsonify({'error': 'Unauthorized. Please log in as Admin.'}), 403
     data = request.json or {}
-    is_active = data.get('is_active', 1)
+    is_active = 1 if int(data.get('is_active', 1)) else 0
+    override_schedule = bool(data.get('override_schedule', False))
     db = get_db()
     cursor = db.cursor()
-    cursor.execute("UPDATE shops SET is_active = ? WHERE id = ?", (int(is_active), shop_id))
+    cursor.execute("SELECT id, shop_name, is_active, is_approved, COALESCE(schedule_enabled, 0) AS schedule_enabled, open_time, close_time FROM shops WHERE id = ?", (shop_id,))
+    shop = cursor.fetchone()
+    if not shop:
+        return jsonify({'error': 'Shop not found.'}), 404
+    if is_active == 1 and override_schedule:
+        # Enable right now while keeping saved open_time/close_time intact for later re-enabling
+        cursor.execute("UPDATE shops SET is_active = 1, schedule_enabled = 0 WHERE id = ?", (shop_id,))
+    else:
+        cursor.execute("UPDATE shops SET is_active = ? WHERE id = ?", (is_active, shop_id))
     db.commit()
-    return jsonify({'success': True, 'message': 'Shop status updated successfully.'})
+    cursor.execute("SELECT id, shop_name, is_active, is_approved, COALESCE(schedule_enabled, 0) AS schedule_enabled, open_time, close_time FROM shops WHERE id = ?", (shop_id,))
+    updated = cursor.fetchone()
+    avail = get_shop_availability(updated)
+    if is_active == 0:
+        msg = f"'{updated['shop_name']}' disabled — customers ko products nahi dikhenge."
+    elif avail['is_open_now']:
+        msg = f"'{updated['shop_name']}' enabled — customers ko products dikh rahe hain."
+    else:
+        msg = f"'{updated['shop_name']}' enabled (schedule ke hisaab se {_format_hhmm_12h(avail['open_time'])} par khulegi)."
+    return jsonify({
+        'success': True,
+        'message': msg,
+        'is_active': int(updated['is_active']),
+        'schedule_enabled': int(updated['schedule_enabled']),
+        'is_open_now': avail['is_open_now'],
+        'closed_reason': avail['closed_reason'],
+    })
+
+
+@app.route('/api/admin/shops/<int:shop_id>/schedule', methods=['POST'])
+def admin_schedule_shop(shop_id):
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Unauthorized. Please log in as Admin.'}), 403
+    data = request.get_json(silent=True) or {}
+    schedule_enabled = 1 if str(data.get('schedule_enabled', 0)).strip().lower() in ('1', 'true', 'yes', 'on') else 0
+    open_time = _parse_hhmm(data.get('open_time'))
+    close_time = _parse_hhmm(data.get('close_time'))
+    if schedule_enabled and (not open_time or not close_time):
+        return jsonify({'error': 'Schedule ON karne ke liye valid Open Time aur Close Time (HH:MM) chahiye.'}), 400
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute("SELECT id, shop_name, is_active FROM shops WHERE id = ?", (shop_id,))
+    shop = cursor.fetchone()
+    if not shop:
+        return jsonify({'error': 'Shop not found.'}), 404
+    new_is_active = shop['is_active']
+    if 'is_active' in data and data.get('is_active') is not None:
+        new_is_active = 1 if int(data.get('is_active')) else 0
+    cursor.execute(
+        "UPDATE shops SET schedule_enabled = ?, open_time = ?, close_time = ?, is_active = ? WHERE id = ?",
+        (schedule_enabled, open_time, close_time, new_is_active, shop_id)
+    )
+    db.commit()
+    cursor.execute("SELECT id, shop_name, is_active, is_approved, COALESCE(schedule_enabled, 0) AS schedule_enabled, open_time, close_time FROM shops WHERE id = ?", (shop_id,))
+    updated = cursor.fetchone()
+    avail = get_shop_availability(updated)
+    if schedule_enabled:
+        msg = f"'{updated['shop_name']}' ka schedule set ho gaya: {_format_hhmm_12h(open_time)} – {_format_hhmm_12h(close_time)}."
+    else:
+        msg = f"'{updated['shop_name']}' ka auto-schedule band kar diya gaya."
+    return jsonify({
+        'success': True,
+        'message': msg,
+        'schedule_enabled': schedule_enabled,
+        'open_time': open_time,
+        'close_time': close_time,
+        'is_active': int(updated['is_active']),
+        'is_open_now': avail['is_open_now'],
+        'closed_reason': avail['closed_reason'],
+    })
 
 
 @app.route('/api/admin/shops/<int:shop_id>/delete', methods=['POST', 'DELETE'])
@@ -4995,6 +5206,11 @@ def admin_add_shop():
     if storefront not in ('DAILY', 'TECH'):
         storefront = 'DAILY'
     display_label = (request.form.get('display_label', '') or '').strip() or None
+    schedule_enabled = 1 if str(request.form.get('schedule_enabled', '0')).strip().lower() in ('1', 'true', 'yes', 'on') else 0
+    open_time = _parse_hhmm(request.form.get('open_time'))
+    close_time = _parse_hhmm(request.form.get('close_time'))
+    if schedule_enabled and (not open_time or not close_time):
+        return jsonify({'error': 'Schedule ON karne ke liye Open Time aur Close Time dono zaroori hain.'}), 400
     
     if not shop_name or not category:
         return jsonify({'error': 'Shop Name and Category Code are required.'}), 400
@@ -5031,9 +5247,9 @@ def admin_add_shop():
     try:
         hashed_shop_pass = generate_password_hash(password) if password else None
         cursor.execute('''
-            INSERT INTO shops (shop_name, category, commission_pct, password, image_path, is_active, is_customizable, extra_delivery_fee, storefront, display_label)
-            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
-        ''', (shop_name, category, float(commission_pct), hashed_shop_pass, image_path, is_customizable, extra_delivery_fee, storefront, display_label))
+            INSERT INTO shops (shop_name, category, commission_pct, password, image_path, is_active, is_customizable, extra_delivery_fee, storefront, display_label, schedule_enabled, open_time, close_time)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+        ''', (shop_name, category, float(commission_pct), hashed_shop_pass, image_path, is_customizable, extra_delivery_fee, storefront, display_label, schedule_enabled, open_time, close_time))
         db.commit()
         shop_id = cursor.lastrowid
         
@@ -5556,8 +5772,42 @@ def admin_test_webhook():
 def get_banners():
     db = get_db()
     cursor = db.cursor()
-    cursor.execute("SELECT id, image_url, product_id, category, title FROM banners WHERE is_active = 1")
-    banners = [dict(row) for row in cursor.fetchall()]
+    open_shop_ids = get_open_shop_ids(cursor)
+    cursor.execute("SELECT id, shop_name, category FROM shops")
+    all_shops = [dict(r) for r in cursor.fetchall()]
+    open_cats = {
+        (s['category'] or '').strip().upper()
+        for s in all_shops
+        if s['id'] in open_shop_ids and s.get('category')
+    }
+    closed_cats = {
+        (s['category'] or '').strip().upper()
+        for s in all_shops
+        if s['id'] not in open_shop_ids and s.get('category')
+    }
+
+    cursor.execute("""
+        SELECT b.id, b.image_url, b.product_id, b.category, b.title,
+               p.shop_id AS prod_shop_id, p.is_available AS prod_available
+        FROM banners b
+        LEFT JOIN products p ON b.product_id = p.id
+        WHERE b.is_active = 1
+    """)
+    banners = []
+    for row in cursor.fetchall():
+        b = dict(row)
+        prod_shop_id = b.pop('prod_shop_id', None)
+        prod_available = b.pop('prod_available', None)
+        if b.get('product_id'):
+            if prod_shop_id not in open_shop_ids or not prod_available:
+                continue
+        cat_upper = (b.get('category') or '').strip().upper()
+        title_upper = (b.get('title') or '').strip().upper()
+        if cat_upper and cat_upper in closed_cats and cat_upper not in open_cats:
+            continue
+        if not cat_upper and not b.get('product_id') and title_upper in closed_cats and title_upper not in open_cats:
+            continue
+        banners.append(b)
     return jsonify(banners)
 
 @app.route('/api/admin/banners', methods=['GET'])
