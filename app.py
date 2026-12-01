@@ -2295,6 +2295,11 @@ def place_order():
         pickup_otp = f"{_secrets_mod.randbelow(9000) + 1000}"
         delivery_otp = f"{_secrets_mod.randbelow(9000) + 1000}"
         
+        # If checkout passes an updated delivery address, persist it on the user's profile
+        checkout_address = str(data.get('address') or '').strip()
+        if checkout_address and len(checkout_address) <= 500:
+            cursor.execute("UPDATE users SET address = ? WHERE id = ?", (checkout_address, customer_id))
+
         # Insert Order Master record (Single order)
         now_str = ist_now_str()
         cursor.execute('''
@@ -2753,11 +2758,10 @@ def admin_delete_product_request(req_id):
 def update_profile():
     if session.get('role') != 'customer':
         return jsonify({'error': 'Unauthorized. Please login as customer.'}), 403
-    if request.is_json:
-        data = request.json
-    else:
-        data = request.form
-    customer_id = data.get('customer_id')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form or {}
+    customer_id = data.get('customer_id') or session.get('role_id')
     name = str(data.get('name', '') or '').strip()
     address = str(data.get('address', '') or '').strip()
     password = str(data.get('password', '') or '').strip()
@@ -2772,8 +2776,8 @@ def update_profile():
     if bool(security_question) != bool(security_answer):
         return jsonify({'error': 'Security Question aur Answer dono saath me bharein.'}), 400
         
-    if not name.replace(' ', '').isalpha():
-        return jsonify({'error': 'Username must contain only letters.'}), 400
+    if not re.match(r'^[A-Za-z\s.\-]+$', name):
+        return jsonify({'error': 'Name me sirf letters, spaces, dot ya hyphen likhein.'}), 400
         
     try:
         if int(customer_id) != session.get('role_id'):
@@ -2794,7 +2798,7 @@ def update_profile():
                            (security_question[:120], hash_security_answer(security_answer), int(customer_id)))
         db.commit()
         session['name'] = name
-        return jsonify({'success': True, 'message': 'Profile updated successfully.'})
+        return jsonify({'success': True, 'name': name, 'address': address, 'message': 'Profile updated successfully.'})
     except Exception as e:
         print("Profile update error:", e)
         return jsonify({'error': 'Failed to update profile. Please try again.'}), 500
@@ -2804,13 +2808,14 @@ def update_profile():
 def update_customer_address():
     if session.get('role') != 'customer':
         return jsonify({'error': 'Unauthorized. Please login as customer.'}), 403
-    if request.is_json:
-        data = request.json
-    else:
-        data = request.form
-    address = data.get('address', '').strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form or {}
+    address = str(data.get('address', '') or '').strip()
     if not address:
-        return jsonify({'error': 'Address is required.'}), 400
+        return jsonify({'error': 'Delivery address likhna zaroori hai.'}), 400
+    if len(address) > 500:
+        return jsonify({'error': 'Address 500 characters se chhota rakhein.'}), 400
     
     customer_id = session.get('role_id')
     db = get_db()
@@ -2818,7 +2823,7 @@ def update_customer_address():
     try:
         cursor.execute("UPDATE users SET address = ? WHERE id = ?", (address, customer_id))
         db.commit()
-        return jsonify({'success': True, 'message': 'Delivery address updated successfully in profile.'})
+        return jsonify({'success': True, 'address': address, 'message': 'Delivery address updated successfully!'})
     except Exception as e:
         return jsonify({'error': f'Failed to update address: {str(e)}'}), 500
 

@@ -761,7 +761,7 @@ html, body {
             <div class="home-greet">
                 <div style="min-width:0;">
                     <p class="home-greet-name">Namaste, {{ (session.get('name') or 'Dost').split(' ')[0] }} 👋</p>
-                    <p class="home-greet-sub"><i data-lucide="map-pin"></i><span id="home-greet-address">Delivery address set karein</span></p>
+                    <p class="home-greet-sub" onclick="changeDeliveryAddress()" style="cursor:pointer;" title="Delivery address badalne ke liye tap karein"><i data-lucide="map-pin"></i><span id="home-greet-address">Delivery address set karein</span> <i data-lucide="pencil" style="width:12px; height:12px; opacity:0.65; flex-shrink:0;"></i></p>
                 </div>
                 <button class="home-greet-pill" onclick="switchTab('leaderboard')" title="Mera Van">
                     <i data-lucide="sprout"></i> Mera Van
@@ -1486,6 +1486,27 @@ html, body {
         <!-- Action Row (Add/Quantity Selector) -->
         <div id="detail-modal-action-bar" style="padding: 16px 20px; border-top: 1px solid var(--border-color); background: #f8fafc; display: flex; align-items: center; justify-content: space-between; gap: 16px;">
             <!-- Cart Actions will be dynamically updated here -->
+        </div>
+    </div>
+</div>
+
+<!-- Delivery Address Edit Modal (works across Web, PWA, and Play Store TWA) -->
+<div id="address-edit-modal" style="display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 16px;" onclick="if(event.target === this) closeAddressEditModal()">
+    <div style="background: #ffffff; border-radius: 20px; width: 100%; max-width: 420px; padding: 20px; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25); text-align: left;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+            <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
+                <i data-lucide="map-pin" style="width: 18px; height: 18px; color: var(--primary-accent);"></i> Delivery Address Badlein
+            </h3>
+            <button type="button" onclick="closeAddressEditModal()" style="width: 32px; height: 32px; border-radius: 50%; border: none; background: #f1f5f9; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center; justify-content: center;">
+                <i data-lucide="x" style="width: 16px; height: 16px;"></i>
+            </button>
+        </div>
+        <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 0 0 10px 0;">Ghar / dukaan ka poora pata aur landmark likhein:</p>
+        <textarea id="modal-address-textarea" rows="3" maxlength="500" class="acc-textarea" placeholder="Jaise: Ward 5, Takhatpur, Near SBI Bank..." style="width: 100%; box-sizing: border-box; margin-bottom: 8px;"></textarea>
+        <div id="modal-address-error" style="display: none; color: #dc2626; font-size: 0.78rem; font-weight: 700; margin-bottom: 10px;"></div>
+        <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 6px;">
+            <button type="button" onclick="closeAddressEditModal()" style="padding: 10px 16px; border-radius: 12px; border: 1px solid var(--border-color); background: #f8fafc; color: var(--text-primary); font-weight: 700; font-size: 0.85rem; cursor: pointer;">Cancel</button>
+            <button type="button" id="modal-address-save-btn" onclick="saveDeliveryAddressModal()" style="padding: 10px 18px; border-radius: 12px; border: none; background: var(--primary-accent); color: #ffffff; font-weight: 800; font-size: 0.85rem; cursor: pointer;">Save Address</button>
         </div>
     </div>
 </div>
@@ -2950,36 +2971,83 @@ html, body {
         document.getElementById("payment-screenshot-preview").style.display = "none";
     }
 
-    // Prompts and changes delivery address
+    function syncAddressAcrossUI(trimmedAddr) {
+        const sb = document.getElementById("sidebar-address-display");
+        if (sb) sb.innerText = trimmedAddr;
+        const ga = document.getElementById("home-greet-address");
+        if (ga) ga.innerText = trimmedAddr || "Delivery address set karein";
+        const ai = document.getElementById("address-input");
+        if (ai) ai.value = trimmedAddr;
+        const pa = document.getElementById("profile-address-input");
+        if (pa) pa.value = trimmedAddr;
+    }
+
+    // Opens an in-app modal to update delivery address (replaces window.prompt which fails in WebView/TWA)
     function changeDeliveryAddress() {
-        const currentAddr = document.getElementById("sidebar-address-display").innerText;
-        const newAddr = prompt("Update Delivery Address:", currentAddr);
-        if (newAddr && newAddr.trim() !== "") {
-            const trimmedAddr = newAddr.trim();
-            // Call API to persist in DB
-            fetch('/api/customer/address/update', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ address: trimmedAddr })
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.success) {
-                    document.getElementById("sidebar-address-display").innerText = trimmedAddr;
-                    const ga1 = document.getElementById("home-greet-address"); if (ga1) ga1.innerText = trimmedAddr;
-                    document.getElementById("address-input").value = trimmedAddr;
-                    showAestheticToast("Delivery address updated successfully!");
-                } else {
-                    showAestheticToast(data.error || "Failed to update address.", "error");
-                }
-            })
-            .catch(err => {
-                console.error(err);
-                showAestheticToast("Network error. Failed to update address.", "error");
-            });
+        const ai = document.getElementById("address-input");
+        const sb = document.getElementById("sidebar-address-display");
+        const currentAddr = ((ai && ai.value) || (sb && sb.innerText) || "").trim();
+        const modal = document.getElementById("address-edit-modal");
+        const ta = document.getElementById("modal-address-textarea");
+        const errEl = document.getElementById("modal-address-error");
+        if (!modal || !ta) return;
+        ta.value = currentAddr;
+        if (errEl) { errEl.style.display = "none"; errEl.innerText = ""; }
+        modal.style.display = "flex";
+        if (window.lucide) lucide.createIcons();
+        setTimeout(() => { try { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } catch(e){} }, 50);
+    }
+
+    function closeAddressEditModal() {
+        const modal = document.getElementById("address-edit-modal");
+        if (modal) modal.style.display = "none";
+    }
+
+    function saveDeliveryAddressModal() {
+        const ta = document.getElementById("modal-address-textarea");
+        const errEl = document.getElementById("modal-address-error");
+        const btn = document.getElementById("modal-address-save-btn");
+        const trimmedAddr = (ta ? ta.value : "").trim();
+        if (!trimmedAddr) {
+            if (errEl) { errEl.innerText = "Kripya apna delivery address likhein."; errEl.style.display = "block"; }
+            return;
         }
+        if (trimmedAddr.length > 500) {
+            if (errEl) { errEl.innerText = "Address 500 characters se chhota rakhein."; errEl.style.display = "block"; }
+            return;
+        }
+        if (errEl) errEl.style.display = "none";
+        if (btn) { btn.disabled = true; btn.innerText = "Saving..."; }
+
+        fetch('/api/customer/address/update', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ address: trimmedAddr })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                const finalAddr = data.address || trimmedAddr;
+                syncAddressAcrossUI(finalAddr);
+                closeAddressEditModal();
+                showAestheticToast("Delivery address updated successfully!", "success");
+            } else {
+                const msg = data.error || "Failed to update address.";
+                if (errEl) { errEl.innerText = msg; errEl.style.display = "block"; }
+                showAestheticToast(msg, "error");
+            }
+        })
+        .catch(err => {
+            console.error(err);
+            const msg = "Network error. Failed to update address.";
+            if (errEl) { errEl.innerText = msg; errEl.style.display = "block"; }
+            showAestheticToast(msg, "error");
+        })
+        .finally(() => {
+            if (btn) { btn.disabled = false; btn.innerText = "Save Address"; }
+        });
     }
 
     // Displays products of selected category inside the shop detail screen
@@ -3673,6 +3741,7 @@ html, body {
             customer_id: customerId,
             shop_id: activeShopId,
             items: itemsList,
+            address: address,
             priority_type: priority,
             payment_mode: paymentMode,
             payment_screenshot: null
@@ -4200,20 +4269,29 @@ html, body {
         errorDiv.style.display = "none";
         
         if (!nameInput || !addressInput) {
-            errorDiv.innerText = "Name aur Address zaroori hain.";
+            const msg = "Name aur Address zaroori hain.";
+            errorDiv.innerText = msg;
             errorDiv.style.display = "block";
+            errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
+            showAestheticToast(msg, "error");
             return;
         }
         if ((questionInput && !answerInput) || (!questionInput && answerInput)) {
-            errorDiv.innerText = "Security Question aur Answer dono saath me bharein.";
+            const msg = "Security Question aur Answer dono saath me bharein.";
+            errorDiv.innerText = msg;
             errorDiv.style.display = "block";
+            errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
+            showAestheticToast(msg, "error");
             return;
         }
         
-        const nameRegex = /^[A-Za-z\s]+$/;
+        const nameRegex = /^[A-Za-z\s.\-]+$/;
         if (!nameRegex.test(nameInput)) {
-            errorDiv.innerText = "Username must contain only letters and spaces.";
+            const msg = "Name me sirf letters, spaces, dot ya hyphen likhein.";
+            errorDiv.innerText = msg;
             errorDiv.style.display = "block";
+            errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
+            showAestheticToast(msg, "error");
             return;
         }
         
@@ -4236,23 +4314,28 @@ html, body {
             if (data.success) {
                 // Update frontend models
                 customerName = nameInput;
-                document.getElementById("sidebar-address-display").innerText = addressInput;
-                const ga2 = document.getElementById("home-greet-address"); if (ga2) ga2.innerText = addressInput;
-                document.getElementById("address-input").value = addressInput;
+                syncAddressAcrossUI(addressInput);
+                const heroName = document.getElementById("acc-hero-name"); if (heroName) heroName.innerText = nameInput;
                 if (questionInput) customerSecurityQuestion = questionInput;
                 document.getElementById("profile-password-input").value = "";
                 document.getElementById("profile-answer-input").value = "";
-                alert("Profile updated successfully!");
+                showAestheticToast("Profile & Delivery Address updated successfully!", "success");
                 refreshIcons();
             } else {
-                errorDiv.innerText = data.error || "Failed to update profile.";
+                const msg = data.error || "Failed to update profile.";
+                errorDiv.innerText = msg;
                 errorDiv.style.display = "block";
+                errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
+                showAestheticToast(msg, "error");
             }
         })
         .catch(err => {
             console.error("Profile save error:", err);
-            errorDiv.innerText = "Connection error. Please try again.";
+            const msg = "Connection error. Please try again.";
+            errorDiv.innerText = msg;
             errorDiv.style.display = "block";
+            errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
+            showAestheticToast(msg, "error");
         });
     }
 
