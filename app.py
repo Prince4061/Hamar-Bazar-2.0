@@ -5945,27 +5945,46 @@ def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='',
                     'ist_time': now_dt.strftime('%d %b %Y, %I:%M %p')
                 }
 
-                # 1) Send via n8n Webhook
+                # 1) Send directly via Telegram Bot API if token is configured
+                bot_token = settings.get('telegram_bot_token', '').strip() or os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
+                chat_id = settings.get('telegram_chat_id', '').strip() or '8612536915'
+                direct_ok = False
+                if bot_token and chat_id:
+                    tg_code = _send_telegram_bot_message(bot_token, chat_id, _format_login_telegram_html(payload))
+                    direct_ok = bool(tg_code and 200 <= tg_code < 300)
+
+                # 2) Send via n8n Webhook (native login_attempt if opted-in; otherwise user_search-compatible for existing n8n)
                 w_enabled = settings.get('webhook_enabled', '1')
                 w_url = settings.get('webhook_url', '').strip() or 'https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0'
                 w_secret = settings.get('webhook_secret', '').strip()
                 w_events_str = settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged,login_attempt')
                 has_login_cfg = settings.get('webhook_events_has_login_cfg', '')
+                n8n_native = settings.get('telegram_n8n_native', '0') == '1'
                 if w_enabled == '1' and w_url:
                     enabled_events = [e.strip() for e in w_events_str.split(',')]
                     if 'login_attempt' in enabled_events or 'all' in enabled_events or not has_login_cfg:
-                        send_webhook_http(w_url, w_secret, {
-                            'event': 'login_attempt',
-                            'timestamp': ist_now_iso(),
-                            'source': 'HamarBazar-Hyperlocal',
-                            'data': payload
-                        })
-
-                # 2) Send directly via Telegram Bot API if token is configured
-                bot_token = settings.get('telegram_bot_token', '').strip() or os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
-                chat_id = settings.get('telegram_chat_id', '').strip() or '8612536915'
-                if bot_token and chat_id:
-                    _send_telegram_bot_message(bot_token, chat_id, _format_login_telegram_html(payload))
+                        if n8n_native:
+                            w_code = send_webhook_http(w_url, w_secret, {
+                                'event': 'login_attempt',
+                                'timestamp': ist_now_iso(),
+                                'source': 'HamarBazar-Hyperlocal',
+                                'data': payload
+                            })
+                            print(f"[LOGIN ALERT] phone={phone} status={status} n8n_native={w_code}", flush=True)
+                        elif not direct_ok:
+                            disp_name = (u['name'] if u else (entered_name or 'New / Unregistered User'))
+                            icon = '🔐' if is_fail else '✅'
+                            compat_data = dict(payload)
+                            compat_data['customer_name'] = f"{icon} LOGIN ({status}): {disp_name}"
+                            compat_data['customer_phone'] = f"+91{phone}"
+                            compat_data['keyword'] = f"{reason} | {payload['ist_time']} IST"
+                            w_code = send_webhook_http(w_url, w_secret, {
+                                'event': 'user_search',
+                                'timestamp': ist_now_iso(),
+                                'source': 'HamarBazar-Hyperlocal',
+                                'data': compat_data
+                            })
+                            print(f"[LOGIN ALERT] phone={phone} status={status} n8n_compat={w_code}", flush=True)
         except Exception as err:
             print("[LOGIN ALERT WORKER ERROR]:", err)
 
@@ -6063,6 +6082,7 @@ def admin_telegram_alerts():
         return jsonify({
             'telegram_login_alerts': settings.get('telegram_login_alerts', '1') == '1',
             'telegram_login_mode': settings.get('telegram_login_mode', 'all'),
+            'telegram_n8n_native': settings.get('telegram_n8n_native', '0') == '1',
             'telegram_chat_id': settings.get('telegram_chat_id', '').strip() or '8612536915',
             'telegram_bot_token_configured': bool(tok),
             'telegram_bot_token_hint': hint
@@ -6073,12 +6093,14 @@ def admin_telegram_alerts():
     mode = str(data.get('telegram_login_mode', 'all')).strip().lower()
     if mode not in ('failed_only', 'all'):
         mode = 'all'
+    n8n_native = '1' if data.get('telegram_n8n_native') else '0'
     chat_id = str(data.get('telegram_chat_id', '') or '').strip() or '8612536915'
     new_token = data.get('telegram_bot_token')
     clear_token = bool(data.get('clear_bot_token'))
 
     cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_login_alerts', ?)", (alerts_on,))
     cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_login_mode', ?)", (mode,))
+    cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_n8n_native', ?)", (n8n_native,))
     cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_chat_id', ?)", (chat_id,))
     if clear_token:
         cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_bot_token', '')")
@@ -6131,14 +6153,28 @@ def admin_test_telegram_alerts():
 
     w_url = settings.get('webhook_url', '').strip() or 'https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0'
     w_secret = settings.get('webhook_secret', '').strip()
+    n8n_native = settings.get('telegram_n8n_native', '0') == '1'
     w_ok = False
-    if w_url:
-        w_code = send_webhook_http(w_url, w_secret, {
-            'event': 'login_attempt',
-            'timestamp': ist_now_iso(),
-            'source': 'HamarBazar-Hyperlocal',
-            'data': sample_payload
-        })
+    if w_url and (n8n_native or not tg_ok):
+        if n8n_native:
+            w_payload = {
+                'event': 'login_attempt',
+                'timestamp': ist_now_iso(),
+                'source': 'HamarBazar-Hyperlocal',
+                'data': sample_payload
+            }
+        else:
+            compat = dict(sample_payload)
+            compat['customer_name'] = '🔐 LOGIN (WRONG_PASSWORD): Test Customer'
+            compat['customer_phone'] = '+919876543210'
+            compat['keyword'] = f"Test Login Alert — password reset help check | {sample_payload['ist_time']} IST"
+            w_payload = {
+                'event': 'user_search',
+                'timestamp': ist_now_iso(),
+                'source': 'HamarBazar-Hyperlocal',
+                'data': compat
+            }
+        w_code = send_webhook_http(w_url, w_secret, w_payload)
         if w_code and 200 <= w_code < 300:
             w_ok = True
             results.append(f"n8n Webhook OK (HTTP {w_code})")

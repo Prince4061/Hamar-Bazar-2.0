@@ -3221,10 +3221,16 @@
                             </div>
                         </div>
                         <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-                            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.84rem; color: #0c4a6e; cursor: pointer;">
-                                <input type="checkbox" id="tg-login-enabled" checked style="width: 17px; height: 17px; accent-color: #0284c7;">
-                                <span>Login Help Telegram Alerts ON Rakhein</span>
-                            </label>
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                <label style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.84rem; color: #0c4a6e; cursor: pointer;">
+                                    <input type="checkbox" id="tg-login-enabled" checked style="width: 17px; height: 17px; accent-color: #0284c7;">
+                                    <span>Login Help Telegram Alerts ON Rakhein</span>
+                                </label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.76rem; color: #0369a1; cursor: pointer;">
+                                    <input type="checkbox" id="tg-n8n-native" style="width: 15px; height: 15px; accent-color: #0284c7;">
+                                    <span>Naya n8n <code>login_attempt</code> Workflow Import Kiya Hai (unchecked = existing n8n se auto-send)</span>
+                                </label>
+                            </div>
                             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                                 <button onclick="testTelegramAlert()" class="btn-custom btn-custom-secondary" style="padding: 9px 16px; font-weight: 700;">
                                     <i data-lucide="send" style="width:14px; height:14px;"></i> Send Test Login Alert
@@ -8507,12 +8513,14 @@
                 .then(r => r.json())
                 .then(d => {
                     const en = document.getElementById('tg-login-enabled');
+                    const nat = document.getElementById('tg-n8n-native');
                     const ch = document.getElementById('tg-login-chat-id');
                     const md = document.getElementById('tg-login-mode');
                     const tk = document.getElementById('tg-login-bot-token');
                     const hint = document.getElementById('tg-login-token-hint');
                     const badge = document.getElementById('tg-login-status-badge');
                     if (en) en.checked = !!d.telegram_login_alerts;
+                    if (nat) nat.checked = !!d.telegram_n8n_native;
                     if (ch) ch.value = d.telegram_chat_id || '8612536915';
                     if (md) md.value = d.telegram_login_mode || 'all';
                     if (tk) tk.value = '';
@@ -8532,6 +8540,7 @@
         function saveTelegramAlertSettings() {
             const payload = {
                 telegram_login_alerts: document.getElementById('tg-login-enabled').checked,
+                telegram_n8n_native: document.getElementById('tg-n8n-native').checked,
                 telegram_chat_id: document.getElementById('tg-login-chat-id').value.trim() || '8612536915',
                 telegram_login_mode: document.getElementById('tg-login-mode').value,
                 telegram_bot_token: document.getElementById('tg-login-bot-token').value.trim()
