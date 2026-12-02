@@ -314,6 +314,38 @@ def init_db():
         FOREIGN KEY (customer_id) REFERENCES users(id) ON DELETE CASCADE
     )
     ''')
+
+    # 17. Game Tournaments — timed 1-hour (or configurable) tournaments controlled from Admin Panel
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS game_tournaments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT DEFAULT '1-Hour Tournament',
+        start_time TIMESTAMP NOT NULL,
+        end_time TIMESTAMP NOT NULL,
+        status TEXT DEFAULT 'ACTIVE',
+        winner_id INTEGER,
+        winning_score INTEGER,
+        created_at TIMESTAMP DEFAULT (datetime('now', '+5 hours', '+30 minutes')),
+        FOREIGN KEY (winner_id) REFERENCES users(id) ON DELETE SET NULL
+    )
+    ''')
+
+    # 18. Customer Rewards — e.g. FREE_DELIVERY granted to tournament winners
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS customer_rewards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL,
+        tournament_id INTEGER,
+        reward_type TEXT DEFAULT 'FREE_DELIVERY',
+        expires_at TIMESTAMP NOT NULL,
+        is_used INTEGER DEFAULT 0,
+        used_order_id INTEGER,
+        created_at TIMESTAMP DEFAULT (datetime('now', '+5 hours', '+30 minutes')),
+        FOREIGN KEY (customer_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (tournament_id) REFERENCES game_tournaments(id) ON DELETE SET NULL,
+        FOREIGN KEY (used_order_id) REFERENCES orders(id) ON DELETE SET NULL
+    )
+    ''')
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_game_scores_customer ON game_scores(customer_id)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_game_scores_score ON game_scores(score DESC)")
 

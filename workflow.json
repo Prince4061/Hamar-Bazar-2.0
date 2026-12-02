@@ -86,6 +86,28 @@
                 ],
                 "combinator": "and"
               }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "c7a1d892-3b44-4c55-9a2e-7b9d2a61c004",
+                    "leftValue": "={{ $json.body.event || $json.headers['x-hamarbazar-event'] }}",
+                    "rightValue": "login_attempt",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
             }
           ]
         },
@@ -174,6 +196,31 @@
           "name": "Telegram account"
         }
       }
+    },
+    {
+      "parameters": {
+        "chatId": "8612536915",
+        "text": "={{ '🔐 <b>Login Help Alert — Hamar Bazar</b>\\n\\n👤 <b>Naam:</b> ' + ($json.body.data.customer_name || ($json.body.data.entered_name ? ($json.body.data.entered_name + ' (Unregistered)') : 'Unregistered / Naya User')) + '\\n📞 <b>Mobile:</b> +91' + ($json.body.data.phone || '') + ' (<code>' + ($json.body.data.phone || '') + '</code>)\\n⚠️ <b>Wajah:</b> ' + ($json.body.data.reason || 'Login failed') + '\\n🏷️ <b>Status:</b> ' + ($json.body.data.status || 'LOGIN_ATTEMPT') + '\\n🕒 <b>Samay:</b> ' + ($json.body.data.ist_time || $json.body.timestamp || '') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "e1b8b5c7-9464-4c6a-81e3-3f1f5f67d201",
+      "name": "Send Login Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -624,
+        16
+      ],
+      "webhookId": "f1a6e92d-8840-4b88-90b7-112233445566",
+      "credentials": {
+        "telegramApi": {
+          "id": "bPIrrjXBmNkz8Tli",
+          "name": "Telegram account"
+        }
+      }
     }
   ],
   "pinData": {},
@@ -208,6 +255,13 @@
         [
           {
             "node": "Send Status Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Login Alert",
             "type": "main",
             "index": 0
           }

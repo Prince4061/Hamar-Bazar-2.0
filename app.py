@@ -1316,7 +1316,14 @@ def login():
             cursor = db.cursor()
             
             # Rate-limiting brute-force block check (max 5 failed attempts within last 15 mins)
-            if _recent_failures(cursor, phone, request.remote_addr) >= 5:
+            recent_fail_count = _recent_failures(cursor, phone, request.remote_addr)
+            if recent_fail_count >= 5:
+                _notify_login_attempt(
+                    phone, 'RATE_LIMITED',
+                    '5+ galat password attempts — 15 minute ke liye blocked hai',
+                    entered_name=username, ip_address=request.remote_addr,
+                    failed_count=recent_fail_count
+                )
                 return make_login_response(False, error_msg='Too many failed login attempts. Please try again after 15 minutes.')
                 
             cursor.execute("SELECT * FROM users WHERE phone = ?", (phone,))
@@ -1420,11 +1427,21 @@ def login():
                         return make_login_response(False, error_msg='Registration failed. Please try again.')
                     
                 if user['is_blocked']:
+                    _notify_login_attempt(
+                        phone, 'ACCOUNT_BLOCKED',
+                        'Blocked account se login karne ki koshish',
+                        user_row=user, entered_name=username, ip_address=request.remote_addr
+                    )
                     return make_login_response(False, error_msg='Your account has been blocked due to suspicious activity. Please contact support.')
                     
                 # Enforce password verification (registered users do NOT need to re-enter username)
                 stored_pw = user['password']
                 if not stored_pw:
+                    _notify_login_attempt(
+                        phone, 'NO_PASSWORD_SET',
+                        'Account me password set nahi hai — customer login nahi kar pa raha',
+                        user_row=user, entered_name=username, ip_address=request.remote_addr
+                    )
                     return make_login_response(False, error_msg='Is account ka password set nahi hai. Forgot Password ya Admin se password set karwayein.')
 
                 pw_ok = False
@@ -1444,6 +1461,13 @@ def login():
 
                 if not pw_ok:
                     _record_failure(db, cursor, phone, request.remote_addr)
+                    fail_n = _recent_failures(cursor, phone, request.remote_addr)
+                    _notify_login_attempt(
+                        phone, 'WRONG_PASSWORD',
+                        f'Galat password dala hai (Attempt #{fail_n}) — shayad password bhul gaye hain',
+                        user_row=user, entered_name=username, ip_address=request.remote_addr,
+                        failed_count=fail_n
+                    )
                     return make_login_response(False, error_msg='Incorrect password for this account.')
 
                 # Clear prior failed attempts on successful login
@@ -1470,6 +1494,12 @@ def login():
                 session['role_id'] = user['id']
                 session['name'] = user['name']
                 session['profile_pic'] = user['profile_pic']
+                _notify_login_attempt(
+                    phone, 'LOGIN_SUCCESS',
+                    'Successful customer login',
+                    user_row=user, entered_name=username, ip_address=request.remote_addr,
+                    only_if_all_mode=True
+                )
                 return make_login_response(True, redirect_url='/customer')
         except Exception as login_err:
             print("CRITICAL LOGIN ERROR:", login_err)
@@ -1526,22 +1556,43 @@ def forgot_password():
     cursor = db.cursor()
     reset_key = f"reset:{phone}"
     # Brute-force protection: max 5 wrong answers per account / IP in 15 minutes
-    if _recent_failures(cursor, reset_key, request.remote_addr) >= 5:
+    reset_fail_count = _recent_failures(cursor, reset_key, request.remote_addr)
+    if reset_fail_count >= 5:
+        _notify_login_attempt(
+            phone, 'FORGOT_PASSWORD_LOCKED',
+            'Forgot Password par 5+ baar galat security answer dala — Admin help chahiye',
+            ip_address=request.remote_addr, failed_count=reset_fail_count
+        )
         return jsonify({'success': False, 'error': 'Bahut zyada galat koshish. 15 minute baad dobara try karein.'}), 429
-    cursor.execute("SELECT id, security_answer, is_blocked FROM users WHERE phone = ?", (phone,))
+    cursor.execute("SELECT id, name, phone, security_answer, is_blocked FROM users WHERE phone = ?", (phone,))
     row = cursor.fetchone()
     if not row:
         _record_failure(db, cursor, reset_key, request.remote_addr)
+        _notify_login_attempt(
+            phone, 'FORGOT_PASSWORD_UNKNOWN',
+            'Unregistered number se password reset ki koshish',
+            ip_address=request.remote_addr
+        )
         return jsonify({'success': False, 'error': 'Incorrect security answer.'}), 400
     if row['is_blocked']:
         return jsonify({'success': False, 'error': 'Your account has been blocked. Please contact support.'}), 403
         
     db_answer = row['security_answer']
     if not db_answer:
+        _notify_login_attempt(
+            phone, 'FORGOT_PASSWORD_NO_QUESTION',
+            'Security question set nahi hai — customer password reset nahi kar pa raha',
+            user_row=row, ip_address=request.remote_addr
+        )
         return jsonify({'success': False, 'error': 'Security question was not set for this account. Please contact Admin.'}), 400
         
     if not check_security_answer(db_answer, answer):
         _record_failure(db, cursor, reset_key, request.remote_addr)
+        _notify_login_attempt(
+            phone, 'FORGOT_PASSWORD_FAIL',
+            'Forgot Password par galat security answer dala — customer ko help chahiye',
+            user_row=row, ip_address=request.remote_addr
+        )
         return jsonify({'success': False, 'error': 'Incorrect security answer.'}), 400
         
     hashed_pass = generate_password_hash(new_password)
@@ -2310,6 +2361,14 @@ def place_order():
                 shop_extra_delivery_fee = float(s_extra_row['total_extra'])
 
         base_delivery_fee = delivery_fee_flat if total_amount < delivery_fee_threshold else 0.0
+        now_str = ist_now_str()
+        used_reward_id = None
+        if base_delivery_fee > 0:
+            active_reward = _get_active_free_delivery_reward(cursor, customer_id, now_str=now_str)
+            if active_reward:
+                base_delivery_fee = 0.0
+                used_reward_id = active_reward['id']
+
         delivery_fee = base_delivery_fee + shop_extra_delivery_fee
         grand_total = total_amount + delivery_fee
         gst_amount = 0.0 # GST is inclusive in item prices
@@ -2324,13 +2383,18 @@ def place_order():
             cursor.execute("UPDATE users SET address = ? WHERE id = ?", (checkout_address, customer_id))
 
         # Insert Order Master record (Single order)
-        now_str = ist_now_str()
         cursor.execute('''
             INSERT INTO orders (customer_id, shop_id, total_amount, gst_amount, delivery_fee, priority_type, status, pickup_otp, delivery_otp, payment_mode, payment_screenshot, created_at, admin_approved)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (customer_id, first_shop_id, grand_total, gst_amount, delivery_fee, priority_type, status, pickup_otp, delivery_otp, payment_mode, payment_screenshot, now_str, admin_approved))
 
         order_id = cursor.lastrowid
+
+        if used_reward_id is not None:
+            cursor.execute(
+                "UPDATE customer_rewards SET is_used = 1, used_order_id = ? WHERE id = ? AND is_used = 0",
+                (order_id, used_reward_id)
+            )
 
         # Insert Order Items (vendor_price = snapshot of the product cost price the vendor gets paid)
         for pd in products_details:
@@ -2374,7 +2438,8 @@ def place_order():
             'pickup_otp': pickup_otp,
             'delivery_otp': delivery_otp,
             'status': status,
-            'needs_admin_approval': admin_approval_required
+            'needs_admin_approval': admin_approval_required,
+            'free_delivery_applied': used_reward_id is not None
         })
     except Exception as e:
         import traceback
@@ -5714,6 +5779,136 @@ def send_webhook_http(url, secret, payload):
     return None
 
 
+def _send_telegram_bot_message(bot_token, chat_id, html_text):
+    """Send a formatted HTML message directly via Telegram Bot API."""
+    if not bot_token or not chat_id:
+        return None
+    import urllib.request as _urllib_req
+    import urllib.error as _urllib_err
+    api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    body = json.dumps({
+        'chat_id': str(chat_id).strip(),
+        'text': html_text,
+        'parse_mode': 'HTML',
+        'disable_web_page_preview': True
+    }).encode('utf-8')
+    req = _urllib_req.Request(api_url, data=body, headers={'Content-Type': 'application/json'})
+    try:
+        with _urllib_req.urlopen(req, timeout=8) as resp:
+            return resp.getcode()
+    except _urllib_err.HTTPError as e:
+        print(f"[TELEGRAM BOT HTTP ERROR] Status {e.code}", flush=True)
+        return e.code
+    except Exception as e:
+        print(f"[TELEGRAM BOT ERROR] {e}", flush=True)
+        return None
+
+
+def _format_login_telegram_html(payload):
+    """Build concise Hinglish Telegram alert HTML with clickable phone number."""
+    import html as _html
+    name = payload.get('customer_name') or (
+        f"{payload.get('entered_name')} (Unregistered)" if payload.get('entered_name') else 'Unregistered / Naya User'
+    )
+    phone = str(payload.get('phone') or '')
+    reason = str(payload.get('reason') or 'Login failed')
+    status = str(payload.get('status') or 'LOGIN_ATTEMPT')
+    ts = str(payload.get('ist_time') or ist_now_str())
+    ip = str(payload.get('ip_address') or '-')
+    reg_badge = 'Registered Customer' if payload.get('registered') else 'Not Registered'
+    return (
+        f"🔐 <b>Login Help Alert — Hamar Bazar</b>\n\n"
+        f"👤 <b>Naam:</b> {_html.escape(str(name))} ({_html.escape(reg_badge)})\n"
+        f"📞 <b>Mobile:</b> +91{_html.escape(phone)} (<code>{_html.escape(phone)}</code>)\n"
+        f"⚠️ <b>Wajah:</b> {_html.escape(reason)}\n"
+        f"🏷️ <b>Status:</b> {_html.escape(status)}\n"
+        f"🕒 <b>Samay:</b> {_html.escape(ts)} IST\n"
+        f"🌐 <b>IP:</b> {_html.escape(ip)}"
+    )
+
+
+def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='', ip_address='', failed_count=None, only_if_all_mode=False):
+    """Notify admin via n8n webhook and/or direct Telegram Bot API when a user has trouble logging in."""
+    user_snapshot = None
+    if user_row is not None:
+        try:
+            user_snapshot = {
+                'id': user_row['id'],
+                'name': user_row['name'],
+                'phone': user_row['phone']
+            }
+        except Exception:
+            user_snapshot = None
+
+    def _worker():
+        try:
+            with app.app_context():
+                db = get_db()
+                cursor = db.cursor()
+                cursor.execute(
+                    "SELECT key, value FROM system_settings WHERE key LIKE 'webhook_%' OR key LIKE 'telegram_%'"
+                )
+                settings = {row['key']: row['value'] for row in cursor.fetchall()}
+
+                tg_enabled = settings.get('telegram_login_alerts', '1')
+                if tg_enabled != '1':
+                    return
+                tg_mode = settings.get('telegram_login_mode', 'failed_only')
+                if only_if_all_mode and tg_mode != 'all':
+                    return
+
+                u = user_snapshot
+                if u is None and phone:
+                    cursor.execute("SELECT id, name, phone FROM users WHERE phone = ?", (phone,))
+                    r = cursor.fetchone()
+                    if r:
+                        u = {'id': r['id'], 'name': r['name'], 'phone': r['phone']}
+
+                now_dt = ist_now()
+                payload = {
+                    'phone': phone,
+                    'call_number': f"+91{phone}" if phone else '',
+                    'customer_id': u['id'] if u else None,
+                    'customer_name': u['name'] if u else '',
+                    'registered': bool(u),
+                    'entered_name': entered_name or '',
+                    'status': status,
+                    'reason': reason,
+                    'failed_count': failed_count,
+                    'ip_address': ip_address or '',
+                    'ist_time': now_dt.strftime('%d %b %Y, %I:%M %p')
+                }
+
+                # 1) Send via n8n Webhook
+                w_enabled = settings.get('webhook_enabled', '1')
+                w_url = settings.get('webhook_url', '').strip() or 'https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0'
+                w_secret = settings.get('webhook_secret', '').strip()
+                w_events_str = settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged,login_attempt')
+                has_login_cfg = settings.get('webhook_events_has_login_cfg', '')
+                if w_enabled == '1' and w_url:
+                    enabled_events = [e.strip() for e in w_events_str.split(',')]
+                    if 'login_attempt' in enabled_events or 'all' in enabled_events or not has_login_cfg:
+                        send_webhook_http(w_url, w_secret, {
+                            'event': 'login_attempt',
+                            'timestamp': ist_now_iso(),
+                            'source': 'HamarBazar-Hyperlocal',
+                            'data': payload
+                        })
+
+                # 2) Send directly via Telegram Bot API if token is configured
+                bot_token = settings.get('telegram_bot_token', '').strip() or os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
+                chat_id = settings.get('telegram_chat_id', '').strip() or '8612536915'
+                if bot_token and chat_id:
+                    _send_telegram_bot_message(bot_token, chat_id, _format_login_telegram_html(payload))
+        except Exception as err:
+            print("[LOGIN ALERT WORKER ERROR]:", err)
+
+    if app.config.get('LOGIN_ALERT_SYNC'):
+        _worker()
+    else:
+        threading.Thread(target=_worker, daemon=True).start()
+
+
 def trigger_webhook_async(event_type, payload_data):
     def _worker():
         try:
@@ -5728,7 +5923,7 @@ def trigger_webhook_async(event_type, payload_data):
                 if not url:
                     url = 'https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0'
                 secret = settings.get('webhook_secret', '').strip()
-                events_str = settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged')
+                events_str = settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged,login_attempt')
                 
                 if enabled == '1' and url:
                     enabled_events = [e.strip() for e in events_str.split(',')]
@@ -5757,11 +5952,14 @@ def admin_webhook_settings():
     if request.method == 'GET':
         cursor.execute("SELECT key, value FROM system_settings WHERE key LIKE 'webhook_%'")
         settings = {row['key']: row['value'] for row in cursor.fetchall()}
+        events_val = settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged,login_attempt')
+        if not settings.get('webhook_events_has_login_cfg') and 'login_attempt' not in events_val:
+            events_val = f"{events_val},login_attempt".strip(',')
         return jsonify({
             'webhook_url': settings.get('webhook_url', ''),
             'webhook_secret': settings.get('webhook_secret', ''),
             'webhook_enabled': settings.get('webhook_enabled', '0') == '1',
-            'webhook_events': settings.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged')
+            'webhook_events': events_val
         })
         
     elif request.method == 'POST':
@@ -5769,18 +5967,121 @@ def admin_webhook_settings():
         webhook_url = data.get('webhook_url', '').strip()
         webhook_secret = data.get('webhook_secret', '').strip()
         webhook_enabled = '1' if data.get('webhook_enabled') else '0'
-        webhook_events = data.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged')
+        webhook_events = data.get('webhook_events', 'order_created,user_search,status_changed,stock_alert,user_flagged,login_attempt')
         
         try:
             cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('webhook_url', ?)", (webhook_url,))
             cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('webhook_secret', ?)", (webhook_secret,))
             cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('webhook_enabled', ?)", (webhook_enabled,))
             cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('webhook_events', ?)", (webhook_events,))
+            cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('webhook_events_has_login_cfg', '1')")
             db.commit()
             return jsonify({'success': True, 'message': 'Webhook settings updated successfully.'})
         except Exception as e:
             print("Webhook update error:", e)
             return jsonify({'error': 'Failed to save webhook settings.'}), 500
+
+
+@app.route('/api/admin/telegram-alerts', methods=['GET', 'POST'])
+def admin_telegram_alerts():
+    guard = _admin_only()
+    if guard:
+        return guard
+    db = get_db()
+    cursor = db.cursor()
+    if request.method == 'GET':
+        cursor.execute("SELECT key, value FROM system_settings WHERE key LIKE 'telegram_%'")
+        settings = {row['key']: row['value'] for row in cursor.fetchall()}
+        tok = (settings.get('telegram_bot_token', '') or '').strip()
+        hint = f"••••{tok[-6:]}" if len(tok) > 8 else ('Configured' if tok else '')
+        return jsonify({
+            'telegram_login_alerts': settings.get('telegram_login_alerts', '1') == '1',
+            'telegram_login_mode': settings.get('telegram_login_mode', 'failed_only'),
+            'telegram_chat_id': settings.get('telegram_chat_id', '').strip() or '8612536915',
+            'telegram_bot_token_configured': bool(tok),
+            'telegram_bot_token_hint': hint
+        })
+
+    data = request.get_json(silent=True) or {}
+    alerts_on = '1' if data.get('telegram_login_alerts', True) else '0'
+    mode = str(data.get('telegram_login_mode', 'failed_only')).strip().lower()
+    if mode not in ('failed_only', 'all'):
+        mode = 'failed_only'
+    chat_id = str(data.get('telegram_chat_id', '') or '').strip() or '8612536915'
+    new_token = data.get('telegram_bot_token')
+    clear_token = bool(data.get('clear_bot_token'))
+
+    cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_login_alerts', ?)", (alerts_on,))
+    cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_login_mode', ?)", (mode,))
+    cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_chat_id', ?)", (chat_id,))
+    if clear_token:
+        cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_bot_token', '')")
+    elif isinstance(new_token, str) and new_token.strip() and not new_token.strip().startswith('••••'):
+        cursor.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('telegram_bot_token', ?)", (new_token.strip(),))
+    db.commit()
+    return jsonify({'success': True, 'message': 'Telegram Login Alert settings save ho gayi!'})
+
+
+@app.route('/api/admin/telegram-alerts/test', methods=['POST'])
+def admin_test_telegram_alerts():
+    guard = _admin_only()
+    if guard:
+        return guard
+    db = get_db()
+    cursor = db.cursor()
+    cursor.execute("SELECT key, value FROM system_settings WHERE key LIKE 'webhook_%' OR key LIKE 'telegram_%'")
+    settings = {row['key']: row['value'] for row in cursor.fetchall()}
+
+    data = request.get_json(silent=True) or {}
+    req_token = str(data.get('telegram_bot_token', '') or '').strip()
+    bot_token = req_token if (req_token and not req_token.startswith('••••')) else (
+        settings.get('telegram_bot_token', '').strip() or os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
+    )
+    chat_id = str(data.get('telegram_chat_id', '') or '').strip() or settings.get('telegram_chat_id', '').strip() or '8612536915'
+
+    sample_payload = {
+        'phone': '9876543210',
+        'call_number': '+919876543210',
+        'customer_id': None,
+        'customer_name': 'Test Customer',
+        'registered': True,
+        'entered_name': '',
+        'status': 'WRONG_PASSWORD',
+        'reason': 'Test Login Alert — password reset help check',
+        'failed_count': 2,
+        'ip_address': request.remote_addr or '127.0.0.1',
+        'ist_time': ist_now().strftime('%d %b %Y, %I:%M %p')
+    }
+
+    results = []
+    tg_ok = False
+    if bot_token and chat_id:
+        tg_code = _send_telegram_bot_message(bot_token, chat_id, _format_login_telegram_html(sample_payload))
+        if tg_code and 200 <= tg_code < 300:
+            tg_ok = True
+            results.append(f"Direct Telegram Bot API OK (HTTP {tg_code})")
+        else:
+            results.append(f"Direct Telegram Bot API failed ({tg_code or 'network error'})")
+
+    w_url = settings.get('webhook_url', '').strip() or 'https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0'
+    w_secret = settings.get('webhook_secret', '').strip()
+    w_ok = False
+    if w_url:
+        w_code = send_webhook_http(w_url, w_secret, {
+            'event': 'login_attempt',
+            'timestamp': ist_now_iso(),
+            'source': 'HamarBazar-Hyperlocal',
+            'data': sample_payload
+        })
+        if w_code and 200 <= w_code < 300:
+            w_ok = True
+            results.append(f"n8n Webhook OK (HTTP {w_code})")
+        else:
+            results.append(f"n8n Webhook status: {w_code or 'unreachable'}")
+
+    if tg_ok or w_ok:
+        return jsonify({'success': True, 'message': ' | '.join(results)})
+    return jsonify({'error': ' | '.join(results) or 'Telegram Bot Token ya Webhook URL configure karein.'}), 400
 
 @app.route('/api/admin/webhooks/test', methods=['POST'])
 def admin_test_webhook():
@@ -7738,7 +8039,36 @@ def submit_game_score():
         ) t WHERE t.best > ?
     """, (max(score, prev_best),))
     rank = cursor.fetchone()['rank']
-    return jsonify({'success': True, 'score': score, 'best': max(score, prev_best), 'is_new_best': is_best, 'rank': rank})
+    active_t = _sync_and_get_active_tournament(db)
+    t_info = None
+    if active_t:
+        cursor.execute("""
+            SELECT COUNT(*) + 1 AS t_rank FROM (
+                SELECT customer_id, MAX(score) AS best
+                FROM game_scores
+                WHERE created_at >= ? AND created_at <= ?
+                GROUP BY customer_id
+            ) t WHERE t.best > (
+                SELECT COALESCE(MAX(score), 0) FROM game_scores
+                WHERE customer_id = ? AND created_at >= ? AND created_at <= ?
+            )
+        """, (active_t['start_time'], active_t['end_time'], customer_id, active_t['start_time'], active_t['end_time']))
+        t_rank = cursor.fetchone()['t_rank']
+        t_info = {
+            'id': active_t['id'],
+            'title': active_t['title'],
+            'end_time': active_t['end_time'],
+            'remaining_seconds': _tournament_remaining_seconds(active_t['end_time']),
+            'rank': t_rank
+        }
+    return jsonify({
+        'success': True,
+        'score': score,
+        'best': max(score, prev_best),
+        'is_new_best': is_best,
+        'rank': rank,
+        'tournament': t_info
+    })
 
 @app.route('/api/game/leaderboard', methods=['GET'])
 def game_leaderboard():
@@ -7934,6 +8264,326 @@ def admin_game_leaderboard():
     cursor.execute("SELECT COUNT(*) AS plays, COUNT(DISTINCT customer_id) AS players FROM game_scores")
     tot = dict(cursor.fetchone())
     return jsonify({'leaderboard': rows, 'total_plays': tot['plays'], 'total_players': tot['players']})
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# GAME TOURNAMENTS & FREE DELIVERY REWARDS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _tournament_remaining_seconds(end_time_str):
+    try:
+        end_dt = datetime.strptime(str(end_time_str)[:19], '%Y-%m-%d %H:%M:%S')
+        now_naive = ist_now().replace(tzinfo=None)
+        return max(0, int((end_dt - now_naive).total_seconds()))
+    except Exception:
+        return 0
+
+
+def _finalize_tournament(db, t_row, end_time_override=None):
+    """Complete an active tournament, crown top scorer, and grant 1-hour FREE_DELIVERY reward."""
+    cursor = db.cursor()
+    t_id = t_row['id']
+    start_time = str(t_row['start_time'])[:19]
+    end_time = str(end_time_override or t_row['end_time'])[:19]
+
+    cursor.execute("""
+        SELECT g.customer_id, MAX(g.score) AS top_score
+        FROM game_scores g
+        JOIN users u ON u.id = g.customer_id
+        WHERE g.created_at >= ? AND g.created_at <= ?
+        GROUP BY g.customer_id
+        ORDER BY top_score DESC, MIN(g.created_at) ASC
+        LIMIT 1
+    """, (start_time, end_time))
+    top = cursor.fetchone()
+    if top and top['top_score'] and top['top_score'] > 0:
+        winner_id = top['customer_id']
+        winning_score = int(top['top_score'])
+    else:
+        winner_id = None
+        winning_score = 0
+
+    cursor.execute("""
+        UPDATE game_tournaments
+        SET status = 'COMPLETED', end_time = ?, winner_id = ?, winning_score = ?
+        WHERE id = ?
+    """, (end_time, winner_id, winning_score, t_id))
+
+    if winner_id is not None:
+        cursor.execute("SELECT id FROM customer_rewards WHERE tournament_id = ?", (t_id,))
+        if not cursor.fetchone():
+            try:
+                end_dt = datetime.strptime(end_time, '%Y-%m-%d %H:%M:%S')
+            except Exception:
+                end_dt = ist_now().replace(tzinfo=None)
+            expires_at = (end_dt + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
+            cursor.execute("""
+                INSERT INTO customer_rewards (customer_id, tournament_id, reward_type, expires_at, is_used, created_at)
+                VALUES (?, ?, 'FREE_DELIVERY', ?, 0, ?)
+            """, (winner_id, t_id, expires_at, ist_now_str()))
+    db.commit()
+    return {'winner_id': winner_id, 'winning_score': winning_score, 'end_time': end_time}
+
+
+def _sync_and_get_active_tournament(db):
+    """Auto-complete expired tournaments and return the currently active tournament dict, if any."""
+    cursor = db.cursor()
+    cursor.execute("SELECT * FROM game_tournaments WHERE status = 'ACTIVE' ORDER BY id DESC")
+    rows = cursor.fetchall()
+    now_str = ist_now_str()
+    active_row = None
+    for row in rows:
+        if str(row['end_time'])[:19] <= now_str:
+            _finalize_tournament(db, row)
+        elif active_row is None:
+            active_row = dict(row)
+        else:
+            # Close any stale duplicate active rows defensively
+            _finalize_tournament(db, row, end_time_override=now_str)
+    return active_row
+
+
+def _get_active_free_delivery_reward(cursor, customer_id, now_str=None):
+    """Return the earliest-expiring unused FREE_DELIVERY reward for customer, or None."""
+    if not customer_id:
+        return None
+    now_str = now_str or ist_now_str()
+    cursor.execute("""
+        SELECT r.*, t.title AS tournament_title
+        FROM customer_rewards r
+        LEFT JOIN game_tournaments t ON t.id = r.tournament_id
+        WHERE r.customer_id = ?
+          AND r.reward_type = 'FREE_DELIVERY'
+          AND r.is_used = 0
+          AND r.expires_at > ?
+        ORDER BY r.expires_at ASC
+        LIMIT 1
+    """, (customer_id, now_str))
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def _tournament_leaderboard_rows(cursor, start_time, end_time, limit=25):
+    cursor.execute("""
+        SELECT u.id AS user_id, u.name AS customer_name, u.phone AS customer_phone, u.profile_pic,
+               MAX(g.score) AS best_score, COUNT(g.id) AS plays, MAX(g.created_at) AS last_played
+        FROM game_scores g
+        JOIN users u ON u.id = g.customer_id
+        WHERE g.created_at >= ? AND g.created_at <= ?
+        GROUP BY u.id
+        ORDER BY best_score DESC, MIN(g.created_at) ASC
+        LIMIT ?
+    """, (str(start_time)[:19], str(end_time)[:19], limit))
+    return [dict(r) for r in cursor.fetchall()]
+
+
+@app.route('/api/game/tournament/status', methods=['GET'])
+def game_tournament_status():
+    db = get_db()
+    cursor = db.cursor()
+    active = _sync_and_get_active_tournament(db)
+    me_id = session.get('role_id') if session.get('role') == 'customer' else None
+
+    active_payload = None
+    if active:
+        rows = _tournament_leaderboard_rows(cursor, active['start_time'], active['end_time'], limit=20)
+        board = []
+        my_entry = None
+        for idx, r in enumerate(rows):
+            is_me = (me_id is not None and r['user_id'] == me_id)
+            entry = {
+                'rank': idx + 1,
+                'user_id': r['user_id'],
+                'display_name': (r['customer_name'] or f"Player #{r['user_id']}") if is_me else _mask_name(r['customer_name'], r['user_id']),
+                'profile_pic': r['profile_pic'],
+                'best_score': r['best_score'],
+                'plays': r['plays'],
+                'is_me': is_me
+            }
+            if is_me:
+                my_entry = entry
+            board.append(entry)
+        active_payload = {
+            'id': active['id'],
+            'title': active['title'],
+            'start_time': active['start_time'],
+            'end_time': active['end_time'],
+            'remaining_seconds': _tournament_remaining_seconds(active['end_time']),
+            'leaderboard': board[:10],
+            'me': my_entry
+        }
+
+    cursor.execute("""
+        SELECT t.id, t.title, t.start_time, t.end_time, t.winner_id, t.winning_score, u.name AS winner_name
+        FROM game_tournaments t
+        LEFT JOIN users u ON u.id = t.winner_id
+        WHERE t.status = 'COMPLETED' AND t.winner_id IS NOT NULL
+        ORDER BY t.id DESC LIMIT 1
+    """)
+    last_w = cursor.fetchone()
+    last_winner = None
+    if last_w:
+        is_me_winner = (me_id is not None and last_w['winner_id'] == me_id)
+        last_winner = {
+            'id': last_w['id'],
+            'title': last_w['title'],
+            'end_time': last_w['end_time'],
+            'winning_score': last_w['winning_score'] or 0,
+            'winner_name': (last_w['winner_name'] or f"Player #{last_w['winner_id']}") if is_me_winner else _mask_name(last_w['winner_name'], last_w['winner_id']),
+            'is_me': is_me_winner
+        }
+
+    my_reward = None
+    if me_id is not None:
+        rw = _get_active_free_delivery_reward(cursor, me_id)
+        if rw:
+            my_reward = {
+                'id': rw['id'],
+                'reward_type': rw['reward_type'],
+                'expires_at': rw['expires_at'],
+                'remaining_seconds': _tournament_remaining_seconds(rw['expires_at']),
+                'tournament_title': rw.get('tournament_title') or '1-Hour Tournament'
+            }
+
+    return jsonify({
+        'success': True,
+        'active_tournament': active_payload,
+        'last_winner': last_winner,
+        'my_reward': my_reward
+    })
+
+
+@app.route('/api/customer/rewards', methods=['GET'])
+def get_customer_rewards():
+    if session.get('role') != 'customer':
+        return jsonify({'error': 'Unauthorized. Please login as a customer.'}), 403
+    customer_id = session.get('role_id')
+    db = get_db()
+    _sync_and_get_active_tournament(db)
+    cursor = db.cursor()
+    active_fd = _get_active_free_delivery_reward(cursor, customer_id)
+    free_delivery = None
+    if active_fd:
+        free_delivery = {
+            'id': active_fd['id'],
+            'reward_type': active_fd['reward_type'],
+            'expires_at': active_fd['expires_at'],
+            'remaining_seconds': _tournament_remaining_seconds(active_fd['expires_at']),
+            'tournament_title': active_fd.get('tournament_title') or '1-Hour Tournament'
+        }
+    return jsonify({
+        'success': True,
+        'free_delivery': free_delivery
+    })
+
+
+@app.route('/api/admin/game/tournament', methods=['GET'])
+def admin_game_tournament():
+    guard = _admin_only()
+    if guard:
+        return guard
+    db = get_db()
+    cursor = db.cursor()
+    active = _sync_and_get_active_tournament(db)
+
+    active_payload = None
+    if active:
+        rows = _tournament_leaderboard_rows(cursor, active['start_time'], active['end_time'], limit=25)
+        cursor.execute(
+            "SELECT COUNT(*) AS plays, COUNT(DISTINCT customer_id) AS players FROM game_scores WHERE created_at >= ? AND created_at <= ?",
+            (active['start_time'], active['end_time'])
+        )
+        t_tot = dict(cursor.fetchone())
+        active_payload = {
+            'id': active['id'],
+            'title': active['title'],
+            'start_time': active['start_time'],
+            'end_time': active['end_time'],
+            'remaining_seconds': _tournament_remaining_seconds(active['end_time']),
+            'total_plays': t_tot['plays'],
+            'total_players': t_tot['players'],
+            'leaderboard': rows
+        }
+
+    cursor.execute("""
+        SELECT t.id, t.title, t.start_time, t.end_time, t.status, t.winner_id, t.winning_score,
+               u.name AS winner_name, u.phone AS winner_phone,
+               r.is_used AS reward_used, r.used_order_id, r.expires_at AS reward_expires_at
+        FROM game_tournaments t
+        LEFT JOIN users u ON u.id = t.winner_id
+        LEFT JOIN customer_rewards r ON r.tournament_id = t.id
+        ORDER BY t.id DESC LIMIT 15
+    """)
+    history = [dict(r) for r in cursor.fetchall()]
+    return jsonify({'success': True, 'active': active_payload, 'history': history})
+
+
+@app.route('/api/admin/game/tournament/start', methods=['POST'])
+def admin_game_tournament_start():
+    guard = _admin_only()
+    if guard:
+        return guard
+    db = get_db()
+    active = _sync_and_get_active_tournament(db)
+    if active:
+        return jsonify({'error': 'Pehle se ek tournament chalu hai. Naya shuru karne ke liye pehle ise band karein.'}), 400
+
+    data = request.get_json(silent=True) or {}
+    try:
+        duration_mins = int(data.get('duration_minutes', 60))
+    except (TypeError, ValueError):
+        duration_mins = 60
+    duration_mins = max(5, min(duration_mins, 1440))
+    default_title = '1-Hour Tournament' if duration_mins == 60 else f'{duration_mins}-Min Tournament'
+    title = str(data.get('title') or '').strip() or default_title
+
+    start_dt = ist_now().replace(tzinfo=None)
+    end_dt = start_dt + timedelta(minutes=duration_mins)
+    start_str = start_dt.strftime('%Y-%m-%d %H:%M:%S')
+    end_str = end_dt.strftime('%Y-%m-%d %H:%M:%S')
+
+    cursor = db.cursor()
+    cursor.execute("""
+        INSERT INTO game_tournaments (title, start_time, end_time, status, created_at)
+        VALUES (?, ?, ?, 'ACTIVE', ?)
+    """, (title[:80], start_str, end_str, start_str))
+    db.commit()
+    t_id = cursor.lastrowid
+    return jsonify({
+        'success': True,
+        'message': f"'{title}' shuru ho gaya! ({duration_mins} minutes)",
+        'tournament': {
+            'id': t_id,
+            'title': title,
+            'start_time': start_str,
+            'end_time': end_str,
+            'remaining_seconds': duration_mins * 60
+        }
+    })
+
+
+@app.route('/api/admin/game/tournament/stop', methods=['POST'])
+def admin_game_tournament_stop():
+    guard = _admin_only()
+    if guard:
+        return guard
+    db = get_db()
+    active = _sync_and_get_active_tournament(db)
+    if not active:
+        return jsonify({'error': 'Abhi koi active tournament nahi chal raha hai.'}), 400
+
+    res = _finalize_tournament(db, active, end_time_override=ist_now_str())
+    winner_name = None
+    if res['winner_id']:
+        row = db.execute("SELECT name, phone FROM users WHERE id = ?", (res['winner_id'],)).fetchone()
+        if row:
+            winner_name = row['name']
+    msg = (
+        f"Tournament band ho gaya! Winner: {winner_name or 'Customer'} (Score: {res['winning_score']}) — 1-Hour Free Delivery mil gayi!"
+        if res['winner_id']
+        else "Tournament band ho gaya (koi score submit nahi hua tha)."
+    )
+    return jsonify({'success': True, 'message': msg, 'result': res, 'winner_name': winner_name})
 
 
 # Programmatically exempt all API routes from CSRF protection to prevent unexpected CSRF validation errors

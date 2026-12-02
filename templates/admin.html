@@ -3175,6 +3175,10 @@
                                     <input type="checkbox" class="webhook-event-cb" value="user_flagged" checked style="accent-color: var(--primary-accent);">
                                     <span>🛡️ user_flagged (Suspicious Activity)</span>
                                 </label>
+                                <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.82rem; cursor: pointer;">
+                                    <input type="checkbox" class="webhook-event-cb" value="login_attempt" checked style="accent-color: var(--primary-accent);">
+                                    <span>🔐 login_attempt (Failed Login Help Alert)</span>
+                                </label>
                             </div>
                         </div>
 
@@ -3186,6 +3190,49 @@
                             <button onclick="saveWebhookSettings()" class="btn-custom" style="padding: 10px 22px; font-weight: 700; background: var(--primary-accent); color: white; border: none; border-radius: 8px; cursor: pointer;">
                                 <i data-lucide="save" style="width:14px; height:14px;"></i> Save Webhook Configuration
                             </button>
+                        </div>
+                    </div>
+
+                    <!-- Direct Telegram Login Help Alerts Card -->
+                    <div class="dashboard-card" style="background: #f0f9ff; border: 1px solid #bae6fd; margin-bottom: 24px;">
+                        <div class="card-header-row" style="margin-bottom: 12px;">
+                            <h3 class="card-title-text" style="color: #0369a1;"><i data-lucide="bell-ring"></i> Telegram Login Help Alerts (Password Forgot / Failed Login)</h3>
+                            <span id="tg-login-status-badge" class="status-badge badge-success" style="font-size: 0.72rem;">ACTIVE</span>
+                        </div>
+                        <p style="font-size: 0.82rem; color: #0c4a6e; margin: 0 0 14px 0; line-height: 1.5;">
+                            Jab bhi koi customer galat password daalta hai ya login/forgot-password nahi kar paata, aapko turant uska <strong>Naam + Mobile Number</strong> Telegram par milega taaki aap call karke madad kar sakein. Yeh n8n webhook (<code>login_attempt</code>) par automatically jaata hai, ya aap neeche Direct Bot Token bhi daal sakte hain.
+                        </p>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px;">
+                            <div>
+                                <label style="display:block; font-size:0.78rem; font-weight:700; color:#0c4a6e; margin-bottom:6px;">Telegram Chat ID</label>
+                                <input type="text" id="tg-login-chat-id" placeholder="8612536915" style="width: 100%; padding: 9px 12px; border: 1px solid #bae6fd; border-radius: 8px; font-size: 0.85rem; background: #fff;">
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.78rem; font-weight:700; color:#0c4a6e; margin-bottom:6px;">Direct Bot Token (Optional if n8n handles it)</label>
+                                <input type="password" id="tg-login-bot-token" placeholder="123456:ABC-DEF... (leave blank to keep existing)" style="width: 100%; padding: 9px 12px; border: 1px solid #bae6fd; border-radius: 8px; font-size: 0.85rem; background: #fff;">
+                                <div id="tg-login-token-hint" style="font-size: 0.72rem; color: #0369a1; margin-top: 4px;"></div>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.78rem; font-weight:700; color:#0c4a6e; margin-bottom:6px;">Kab Alert Bhejein?</label>
+                                <select id="tg-login-mode" style="width: 100%; padding: 9px 12px; border: 1px solid #bae6fd; border-radius: 8px; font-size: 0.85rem; background: #fff;">
+                                    <option value="failed_only">Sirf Failed Login / Forgot Password Help Par (Recommended)</option>
+                                    <option value="all">Har Login Attempt Par (Success + Failed)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                            <label style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.84rem; color: #0c4a6e; cursor: pointer;">
+                                <input type="checkbox" id="tg-login-enabled" checked style="width: 17px; height: 17px; accent-color: #0284c7;">
+                                <span>Login Help Telegram Alerts ON Rakhein</span>
+                            </label>
+                            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                                <button onclick="testTelegramAlert()" class="btn-custom btn-custom-secondary" style="padding: 9px 16px; font-weight: 700;">
+                                    <i data-lucide="send" style="width:14px; height:14px;"></i> Send Test Login Alert
+                                </button>
+                                <button onclick="saveTelegramAlertSettings()" class="btn-custom" style="padding: 9px 18px; font-weight: 700; background: #0284c7; color: #fff; border: none; border-radius: 8px; cursor: pointer;">
+                                    <i data-lucide="save" style="width:14px; height:14px;"></i> Save Alert Settings
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -3208,6 +3255,77 @@
             <!-- --------------------------------------------------- -->
             <div class="tab-panel" id="panel-plantation">
                 <div style="display: flex; flex-direction: column; gap: 20px; text-align: left;">
+
+                    <!-- Takhatpur Surfar — 1-Hour Tournament Control (ON / OFF) -->
+                    <div class="dashboard-card" id="tournament-admin-card" style="border-left: 4px solid #f59e0b; background: linear-gradient(135deg, rgba(245,158,11,0.08) 0%, rgba(255,255,255,0) 100%); margin-bottom: 18px;">
+                        <div class="card-header-row" style="margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+                            <div>
+                                <h3 class="card-title-text" style="color:#b45309; margin:0;"><i data-lucide="trophy"></i> 1-Hour Game Tournament (ON / OFF)</h3>
+                                <p style="margin:4px 0 0 0; font-size:0.78rem; color:var(--text-secondary);">Tournament chalu karne par top scorer ko 1 ghante ke liye <strong>FREE Delivery</strong> milti hai.</p>
+                            </div>
+                            <div style="display:flex; gap:8px; align-items:center;">
+                                <span id="tournament-status-badge" class="status-badge badge-cancelled" style="font-size:0.76rem;">OFF</span>
+                                <span id="tournament-timer-badge" style="display:none; background:#1e293b; color:#fde047; padding:4px 10px; border-radius:8px; font-weight:800; font-size:0.85rem; font-variant-numeric:tabular-nums;">00:00</span>
+                            </div>
+                        </div>
+
+                        <!-- Start Controls (shown when OFF) -->
+                        <div id="tournament-off-controls" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:14px;">
+                            <div style="flex:1; min-width:180px;">
+                                <label style="display:block; font-size:0.74rem; font-weight:700; color:var(--text-secondary); margin-bottom:4px;">Tournament Title</label>
+                                <input type="text" id="tournament-title-input" value="1-Hour Tournament" style="width:100%; padding:9px 12px; border:1px solid var(--border-color); border-radius:8px; font-size:0.86rem;">
+                            </div>
+                            <div style="width:165px;">
+                                <label style="display:block; font-size:0.74rem; font-weight:700; color:var(--text-secondary); margin-bottom:4px;">Duration</label>
+                                <select id="tournament-duration-select" style="width:100%; padding:9px 12px; border:1px solid var(--border-color); border-radius:8px; font-size:0.86rem;">
+                                    <option value="30">30 Minutes</option>
+                                    <option value="60" selected>1 Hour (60 Mins)</option>
+                                    <option value="120">2 Hours (120 Mins)</option>
+                                </select>
+                            </div>
+                            <button onclick="startGameTournament()" id="btn-tournament-start" class="btn-custom" style="padding:10px 20px; font-weight:800; background:#16a34a; color:#fff; border:none; border-radius:8px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; margin:0;">
+                                <i data-lucide="play" style="width:15px; height:15px;"></i> Tournament ON Karein
+                            </button>
+                        </div>
+
+                        <!-- Live Controls (shown when ON) -->
+                        <div id="tournament-on-controls" style="display:none; margin-bottom:14px;">
+                            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; background:rgba(245,158,11,0.12); padding:12px 14px; border-radius:10px; margin-bottom:12px;">
+                                <div>
+                                    <div id="tournament-live-title" style="font-weight:800; color:#92400e; font-size:0.95rem;">1-Hour Tournament</div>
+                                    <div id="tournament-live-meta" style="font-size:0.78rem; color:#78350f; margin-top:2px;">--</div>
+                                </div>
+                                <button onclick="stopGameTournament()" id="btn-tournament-stop" class="btn-custom" style="padding:9px 18px; font-weight:800; background:#dc2626; color:#fff; border:none; border-radius:8px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; margin:0;">
+                                    <i data-lucide="square" style="width:14px; height:14px;"></i> Tournament OFF & Declare Winner
+                                </button>
+                            </div>
+                            <div class="table-responsive" style="max-height:220px; overflow-y:auto;">
+                                <table class="custom-table" style="font-size:0.82rem;">
+                                    <thead>
+                                        <tr><th>Rank</th><th>Player</th><th>Phone</th><th>Score</th><th>Plays</th></tr>
+                                    </thead>
+                                    <tbody id="tournament-live-rows">
+                                        <tr><td colspan="5" style="text-align:center; color:var(--text-muted);">Abhi kisi ne khela nahi...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Past Tournament Winners -->
+                        <div>
+                            <div style="font-size:0.78rem; font-weight:800; color:var(--text-secondary); margin-bottom:6px; text-transform:uppercase; letter-spacing:0.4px;">Recent Tournament Winners & Free Delivery Status</div>
+                            <div class="table-responsive" style="max-height:200px; overflow-y:auto;">
+                                <table class="custom-table" style="font-size:0.8rem;">
+                                    <thead>
+                                        <tr><th>#</th><th>Title</th><th>Winner</th><th>Score</th><th>Free Delivery Reward</th><th>Ended At</th></tr>
+                                    </thead>
+                                    <tbody id="tournament-history-rows">
+                                        <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Loading...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
 
                     <!-- Takhatpur Surfar — Gamer Leaderboard -->
                     <div class="dashboard-card" style="border-left: 4px solid #7c3aed; background: linear-gradient(135deg, rgba(124,58,237,0.06) 0%, rgba(255,255,255,0) 100%);">
@@ -8381,6 +8499,77 @@
                     });
                 })
                 .catch(err => console.error("Webhook load error:", err));
+            loadTelegramAlertSettings();
+        }
+
+        function loadTelegramAlertSettings() {
+            fetch('/api/admin/telegram-alerts')
+                .then(r => r.json())
+                .then(d => {
+                    const en = document.getElementById('tg-login-enabled');
+                    const ch = document.getElementById('tg-login-chat-id');
+                    const md = document.getElementById('tg-login-mode');
+                    const tk = document.getElementById('tg-login-bot-token');
+                    const hint = document.getElementById('tg-login-token-hint');
+                    const badge = document.getElementById('tg-login-status-badge');
+                    if (en) en.checked = !!d.telegram_login_alerts;
+                    if (ch) ch.value = d.telegram_chat_id || '8612536915';
+                    if (md) md.value = d.telegram_login_mode || 'failed_only';
+                    if (tk) tk.value = '';
+                    if (hint) {
+                        hint.innerText = d.telegram_bot_token_configured
+                            ? `Saved Bot Token: ${d.telegram_bot_token_hint} (blank chhodne par yahi rahega)`
+                            : 'Abhi Bot Token blank hai (n8n webhook se alert jayega).';
+                    }
+                    if (badge) {
+                        badge.innerText = d.telegram_login_alerts ? 'ACTIVE' : 'OFF';
+                        badge.className = 'status-badge ' + (d.telegram_login_alerts ? 'badge-success' : 'badge-cancelled');
+                    }
+                })
+                .catch(err => console.error('Telegram alert load error:', err));
+        }
+
+        function saveTelegramAlertSettings() {
+            const payload = {
+                telegram_login_alerts: document.getElementById('tg-login-enabled').checked,
+                telegram_chat_id: document.getElementById('tg-login-chat-id').value.trim() || '8612536915',
+                telegram_login_mode: document.getElementById('tg-login-mode').value,
+                telegram_bot_token: document.getElementById('tg-login-bot-token').value.trim()
+            };
+            fetch('/api/admin/telegram-alerts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (d.success) {
+                    showAestheticToast(d.message, 'success');
+                    loadTelegramAlertSettings();
+                } else {
+                    showAestheticToast(d.error || 'Save nahi ho paya.', 'error');
+                }
+            })
+            .catch(() => showAestheticToast('Network error.', 'error'));
+        }
+
+        function testTelegramAlert() {
+            const payload = {
+                telegram_chat_id: document.getElementById('tg-login-chat-id').value.trim() || '8612536915',
+                telegram_bot_token: document.getElementById('tg-login-bot-token').value.trim()
+            };
+            showAestheticToast('Test login alert bhej rahe hain...', 'info');
+            fetch('/api/admin/telegram-alerts/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (d.success) showAestheticToast(d.message, 'success');
+                else showAestheticToast(d.error || 'Test failed.', 'error');
+            })
+            .catch(() => showAestheticToast('Network error.', 'error'));
         }
 
         function saveWebhookSettings() {
@@ -8455,8 +8644,148 @@
 
         // --- Tree Plantation & Customer Order Tracker JS ---
         let plantationCustomersData = [];
+        let _adminTournamentTimer = null;
+        let _adminTournamentRemain = 0;
+
+        function _fmtTimerSec(sec) {
+            sec = Math.max(0, parseInt(sec || 0, 10));
+            const h = Math.floor(sec / 3600);
+            const m = Math.floor((sec % 3600) / 60);
+            const s = sec % 60;
+            const pad = n => String(n).padStart(2, '0');
+            return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+        }
+
+        function loadAdminTournament() {
+            fetch('/api/admin/game/tournament')
+                .then(r => r.json())
+                .then(d => {
+                    if (!d || !d.success) return;
+                    const active = d.active;
+                    const badge = document.getElementById('tournament-status-badge');
+                    const timerEl = document.getElementById('tournament-timer-badge');
+                    const offBox = document.getElementById('tournament-off-controls');
+                    const onBox = document.getElementById('tournament-on-controls');
+
+                    if (_adminTournamentTimer) { clearInterval(_adminTournamentTimer); _adminTournamentTimer = null; }
+
+                    if (active) {
+                        if (badge) { badge.innerText = 'LIVE ON'; badge.className = 'status-badge badge-success'; }
+                        if (offBox) offBox.style.display = 'none';
+                        if (onBox) onBox.style.display = 'block';
+                        _adminTournamentRemain = active.remaining_seconds || 0;
+                        if (timerEl) {
+                            timerEl.style.display = 'inline-block';
+                            timerEl.innerText = '⏱ ' + _fmtTimerSec(_adminTournamentRemain);
+                            _adminTournamentTimer = setInterval(() => {
+                                _adminTournamentRemain = Math.max(0, _adminTournamentRemain - 1);
+                                timerEl.innerText = '⏱ ' + _fmtTimerSec(_adminTournamentRemain);
+                                if (_adminTournamentRemain <= 0) {
+                                    clearInterval(_adminTournamentTimer);
+                                    _adminTournamentTimer = null;
+                                    setTimeout(loadAdminTournament, 1200);
+                                }
+                            }, 1000);
+                        }
+                        const lt = document.getElementById('tournament-live-title');
+                        const lm = document.getElementById('tournament-live-meta');
+                        if (lt) lt.innerText = active.title || '1-Hour Tournament';
+                        if (lm) lm.innerText = `Shuru: ${active.start_time} · Khatam: ${active.end_time} · ${active.total_players || 0} players (${active.total_plays || 0} games)`;
+
+                        const liveBody = document.getElementById('tournament-live-rows');
+                        const lb = active.leaderboard || [];
+                        if (liveBody) {
+                            if (!lb.length) {
+                                liveBody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">Abhi koi score submit nahi hua...</td></tr>';
+                            } else {
+                                liveBody.innerHTML = lb.map((p, idx) => `
+                                    <tr>
+                                        <td><strong>#${idx + 1}</strong></td>
+                                        <td><strong>${escAdmin(p.customer_name || ('Player #' + p.user_id))}</strong></td>
+                                        <td>${escAdmin(p.customer_phone || '')}</td>
+                                        <td style="font-weight:800; color:#b45309;">${Number(p.best_score).toLocaleString('en-IN')}</td>
+                                        <td>${p.plays}</td>
+                                    </tr>`).join('');
+                            }
+                        }
+                    } else {
+                        if (badge) { badge.innerText = 'OFF'; badge.className = 'status-badge badge-cancelled'; }
+                        if (timerEl) timerEl.style.display = 'none';
+                        if (offBox) offBox.style.display = 'flex';
+                        if (onBox) onBox.style.display = 'none';
+                    }
+
+                    const histBody = document.getElementById('tournament-history-rows');
+                    const hist = d.history || [];
+                    if (histBody) {
+                        if (!hist.length) {
+                            histBody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Abhi koi tournament history nahi hai.</td></tr>';
+                        } else {
+                            histBody.innerHTML = hist.map(t => {
+                                const wText = t.winner_id
+                                    ? `<strong>${escAdmin(t.winner_name || ('User #' + t.winner_id))}</strong> <small>(${escAdmin(t.winner_phone || '')})</small>`
+                                    : (t.status === 'ACTIVE' ? '<span style="color:#d97706;">Running...</span>' : '<span style="color:var(--text-muted);">No Winner</span>');
+                                let rwBadge = '—';
+                                if (t.winner_id) {
+                                    rwBadge = t.reward_used
+                                        ? `<span style="color:#16a34a; font-weight:700;">Used (#ORD${t.used_order_id || ''})</span>`
+                                        : `<span style="color:#0284c7; font-weight:700;">Active till ${escAdmin((t.reward_expires_at || '').slice(11, 16))}</span>`;
+                                }
+                                return `
+                                    <tr>
+                                        <td>#${t.id}</td>
+                                        <td>${escAdmin(t.title)}</td>
+                                        <td>${wText}</td>
+                                        <td>${t.winning_score ? Number(t.winning_score).toLocaleString('en-IN') : '0'}</td>
+                                        <td>${rwBadge}</td>
+                                        <td style="font-size:0.74rem;">${escAdmin(t.end_time || '')}</td>
+                                    </tr>`;
+                            }).join('');
+                        }
+                    }
+                    try { lucide.createIcons(); } catch (e) {}
+                })
+                .catch(err => console.error('Tournament load error:', err));
+        }
+
+        function startGameTournament() {
+            const title = (document.getElementById('tournament-title-input')?.value || '').trim() || '1-Hour Tournament';
+            const duration = parseInt(document.getElementById('tournament-duration-select')?.value || '60', 10) || 60;
+            fetch('/api/admin/game/tournament/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: title, duration_minutes: duration })
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (d.success) {
+                    showAestheticToast(d.message, 'success');
+                    loadAdminTournament();
+                } else {
+                    showAestheticToast(d.error || 'Tournament shuru nahi ho paya.', 'error');
+                }
+            })
+            .catch(() => showAestheticToast('Network error.', 'error'));
+        }
+
+        function stopGameTournament() {
+            if (!confirm('Kya aap abhi tournament band karke top player ko winner ghoshit karna chahte hain?')) return;
+            fetch('/api/admin/game/tournament/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+            .then(r => r.json())
+            .then(d => {
+                if (d.success) {
+                    showAestheticToast(d.message, 'success');
+                    loadAdminTournament();
+                    loadGameLeaderboard();
+                } else {
+                    showAestheticToast(d.error || 'Tournament band nahi ho paya.', 'error');
+                }
+            })
+            .catch(() => showAestheticToast('Network error.', 'error'));
+        }
 
         function loadGameLeaderboard() {
+            loadAdminTournament();
             const rows = document.getElementById("game-leaderboard-rows");
             if (!rows) return;
             fetch('/api/admin/game/leaderboard').then(r => r.json()).then(d => {

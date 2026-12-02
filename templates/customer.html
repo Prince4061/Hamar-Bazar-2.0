@@ -1065,6 +1065,9 @@ html, body {
 
             <!-- White sheet -->
             <div class="lb-sheet">
+                <!-- Live 1-Hour Tournament Banner + Free Delivery Reward -->
+                <div id="lb-tournament-banner" style="display:none; margin-bottom:14px;"></div>
+
                 <!-- My rank + tree progress -->
                 <div id="lb-my-strip" class="lb-my-strip"></div>
 
@@ -1629,6 +1632,8 @@ html, body {
     let cart = {}; // product_id -> {name, price, quantity}
     let deliveryFeeFlat = 15.0;
     let deliveryFeeThreshold = 199.0;
+    let activeFreeDeliveryReward = null;
+    let _tournamentBannerTimer = null;
     let trackingInterval = null;
     let isCartEditMode = false;
 
@@ -2165,6 +2170,7 @@ html, body {
     // Ensure cart UI is refreshed when navigating to the Cart tab
     if (tabId === 'cart') {
         updateCartUI();
+        loadCustomerRewards();
         const tooltip = document.getElementById("cart-highlight-tooltip");
         if (tooltip) {
             tooltip.classList.remove("show");
@@ -2267,10 +2273,101 @@ html, body {
 
     function loadLeaderboard() {
         if (lbMode === 'gamer') { loadGamerLeaderboard(); return; }
+        const tb = document.getElementById("lb-tournament-banner");
+        if (tb) tb.style.display = "none";
+        if (_tournamentBannerTimer) { clearInterval(_tournamentBannerTimer); _tournamentBannerTimer = null; }
         loadVanLeaderboard();
     }
 
+    function _fmtMmSs(sec) {
+        sec = Math.max(0, parseInt(sec || 0, 10));
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function loadTournamentBanner() {
+        const banner = document.getElementById("lb-tournament-banner");
+        if (!banner) return;
+        fetch('/api/game/tournament/status')
+            .then(r => r.json())
+            .then(d => {
+                if (lbMode !== 'gamer' || !d || !d.success) return;
+                if (_tournamentBannerTimer) { clearInterval(_tournamentBannerTimer); _tournamentBannerTimer = null; }
+                const parts = [];
+                const rw = d.my_reward;
+                if (rw) {
+                    activeFreeDeliveryReward = rw;
+                    updateCartUI();
+                    let remRw = rw.remaining_seconds || 0;
+                    parts.push(`
+                        <div style="background:linear-gradient(135deg,#059669,#10b981); color:#fff; border-radius:14px; padding:12px 14px; margin-bottom:10px; box-shadow:0 6px 18px rgba(16,185,129,0.28);">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                                <div style="font-weight:900; font-size:0.9rem;">🎉 Tournament Winner — Base Delivery FREE!</div>
+                                <span id="rw-countdown-badge" style="background:rgba(0,0,0,0.22); padding:3px 9px; border-radius:100px; font-size:0.75rem; font-weight:800;">${_fmtMmSs(remRw)}</span>
+                            </div>
+                            <div style="font-size:0.75rem; opacity:0.95; margin-top:4px;">Agle 1 order par Base Delivery charge ₹0 rahega (${escapeHtmlLb(rw.tournament_title || 'Tournament')} jeetne par).</div>
+                        </div>
+                    `);
+                } else {
+                    activeFreeDeliveryReward = null;
+                }
+
+                const act = d.active_tournament;
+                if (act) {
+                    let remT = act.remaining_seconds || 0;
+                    const topRows = (act.leaderboard || []).slice(0, 5).map(r => `
+                        <div style="display:flex; justify-content:space-between; font-size:0.76rem; padding:4px 0; border-bottom:1px dashed rgba(180,83,9,0.16);">
+                            <span><strong>#${r.rank}</strong> ${escapeHtmlLb(r.display_name)}${r.is_me ? ' <b>(Aap)</b>' : ''}</span>
+                            <span style="font-weight:800; color:#b45309;">${Number(r.best_score).toLocaleString('en-IN')} pts</span>
+                        </div>
+                    `).join('');
+                    parts.push(`
+                        <div style="background:linear-gradient(135deg,#fef3c7,#fde68a); border:1.5px solid #f59e0b; border-radius:14px; padding:12px 14px; box-shadow:0 6px 18px rgba(245,158,11,0.18);">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                                <div>
+                                    <span style="background:#dc2626; color:#fff; font-size:0.64rem; font-weight:900; padding:2px 7px; border-radius:100px; vertical-align:middle;">LIVE</span>
+                                    <span style="font-weight:900; color:#78350f; font-size:0.92rem; margin-left:4px;">🏆 ${escapeHtmlLb(act.title || '1-Hour Tournament')}</span>
+                                </div>
+                                <span id="t-countdown-badge" style="background:#78350f; color:#fef08a; padding:4px 10px; border-radius:8px; font-weight:900; font-size:0.8rem;">⏱ ${_fmtMmSs(remT)}</span>
+                            </div>
+                            <p style="margin:5px 0 8px 0; font-size:0.75rem; color:#92400e;">Abhi high score banao — #1 winner ko milegi <strong>1-Hour FREE Delivery</strong>!</p>
+                            ${topRows ? `<div style="background:rgba(255,255,255,0.65); border-radius:10px; padding:6px 10px; margin-bottom:8px;">${topRows}</div>` : '<div style="font-size:0.75rem; color:#92400e; margin-bottom:8px;">Abhi koi score nahi — pehle khelo aur #1 bano!</div>'}
+                            <button onclick="openGame()" style="width:100%; background:#d97706; color:#fff; border:none; border-radius:9px; padding:8px 12px; font-weight:800; font-size:0.82rem; cursor:pointer;">🛵 Abhi Tournament Khelo</button>
+                        </div>
+                    `);
+                    _tournamentBannerTimer = setInterval(() => {
+                        remT = Math.max(0, remT - 1);
+                        const el = document.getElementById("t-countdown-badge");
+                        if (el) el.innerText = "⏱ " + _fmtMmSs(remT);
+                        if (remT <= 0) {
+                            clearInterval(_tournamentBannerTimer);
+                            _tournamentBannerTimer = null;
+                            setTimeout(loadTournamentBanner, 1200);
+                        }
+                    }, 1000);
+                } else if (d.last_winner) {
+                    const lw = d.last_winner;
+                    parts.push(`
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:9px 12px; font-size:0.76rem; color:var(--text-secondary); display:flex; justify-content:space-between; align-items:center;">
+                            <span>🏆 Pichhla Winner: <strong>${escapeHtmlLb(lw.winner_name)}${lw.is_me ? ' (Aap)' : ''}</strong></span>
+                            <span style="font-weight:800; color:#6d28d9;">${Number(lw.winning_score || 0).toLocaleString('en-IN')} pts</span>
+                        </div>
+                    `);
+                }
+
+                if (parts.length) {
+                    banner.innerHTML = parts.join('');
+                    banner.style.display = 'block';
+                } else {
+                    banner.style.display = 'none';
+                }
+            })
+            .catch(() => {});
+    }
+
     function loadGamerLeaderboard() {
+        loadTournamentBanner();
         const listEl = document.getElementById("lb-list");
         const podiumEl = document.getElementById("lb-podium");
         const stripEl = document.getElementById("lb-my-strip");
@@ -3871,7 +3968,8 @@ html, body {
             });
         }
 
-        const baseDeliveryFee = subtotal >= deliveryFeeThreshold ? 0 : deliveryFeeFlat;
+        const hasFreeDeliveryReward = !!activeFreeDeliveryReward;
+        const baseDeliveryFee = (subtotal >= deliveryFeeThreshold || hasFreeDeliveryReward) ? 0 : deliveryFeeFlat;
         const totalDeliveryFee = baseDeliveryFee + extraShopDeliveryFee;
         const grand = subtotal + totalDeliveryFee;
         
@@ -3880,12 +3978,12 @@ html, body {
         const elFee = document.getElementById("cart-delivery-fee");
         if (elFee) {
             if (extraShopDeliveryFee > 0) {
-                const baseLabel = baseDeliveryFee === 0 ? "FREE Base" : `₹${baseDeliveryFee.toFixed(0)}`;
+                const baseLabel = baseDeliveryFee === 0 ? (hasFreeDeliveryReward ? "FREE 🏆" : "FREE Base") : `₹${baseDeliveryFee.toFixed(0)}`;
                 const breakdownText = extraFeeBreakdowns.join(" ");
                 elFee.innerHTML = `₹${totalDeliveryFee.toFixed(2)} <span style="display:block; font-size:0.75rem; color:#d97706; font-weight:800;">(${baseLabel} ${hbEsc(breakdownText)})</span>`;
                 elFee.style.color = "#d97706";
             } else {
-                elFee.innerText = baseDeliveryFee === 0 ? "FREE" : `₹${baseDeliveryFee.toFixed(2)}`;
+                elFee.innerText = baseDeliveryFee === 0 ? (hasFreeDeliveryReward ? "FREE 🏆" : "FREE") : `₹${baseDeliveryFee.toFixed(2)}`;
                 elFee.style.color = baseDeliveryFee === 0 ? "var(--emerald-green)" : "var(--text-primary)";
             }
         }
@@ -3894,7 +3992,11 @@ html, body {
         
         const elPromo = document.getElementById("delivery-promo-text");
         if (elPromo) {
-            if (extraShopDeliveryFee > 0) {
+            if (hasFreeDeliveryReward) {
+                elPromo.innerText = extraShopDeliveryFee > 0
+                    ? `🎉 Tournament Winner Reward: Base Delivery FREE! (Extra Delivery Fee ${extraFeeBreakdowns.join(" ")} laagu rahega)`
+                    : "🎉 Tournament Winner Reward: Base Delivery bilkul FREE hai!";
+            } else if (extraShopDeliveryFee > 0) {
                 const breakdownText = extraFeeBreakdowns.join(" ");
                 if (deliveryFeeFlat === 0) {
                     elPromo.innerText = `Base Delivery FREE hai, par Extra Delivery Fee (${breakdownText}) laagu rahega.`;
@@ -3993,7 +4095,7 @@ html, body {
                     }
                 });
             }
-            let baseDeliveryFee = itemsTotal < deliveryFeeThreshold ? deliveryFeeFlat : 0.0;
+            let baseDeliveryFee = (itemsTotal < deliveryFeeThreshold && !activeFreeDeliveryReward) ? deliveryFeeFlat : 0.0;
             let totalDeliveryFee = baseDeliveryFee + onlineExtraFee;
             let grandTotalRupees = itemsTotal + totalDeliveryFee;
             let grandTotalPaise = Math.round(grandTotalRupees * 100);
@@ -4112,6 +4214,7 @@ html, body {
                 if (previewDiv) previewDiv.style.display = "none";
                 
                 updateCartUI();
+                loadCustomerRewards();
                 localStorage.setItem(`active_order_${customerId}`, JSON.stringify({ order_id: data.order_id }));
                 
                 // Direct route: switch user automatically to screen-orders and open tracking
@@ -5128,9 +5231,24 @@ html, body {
             .catch(err => console.error("Error loading About Us team photo:", err));
     }
 
+    function loadCustomerRewards() {
+        return fetch('/api/customer/rewards')
+            .then(r => r.json())
+            .then(d => {
+                activeFreeDeliveryReward = (d && d.success && d.free_delivery) ? d.free_delivery : null;
+                updateDeliveryPromoText();
+                updateCartUI();
+            })
+            .catch(() => {});
+    }
+
     function updateDeliveryPromoText() {
         const promoTextEl = document.getElementById("delivery-promo-text");
         if (!promoTextEl) return;
+        if (activeFreeDeliveryReward) {
+            promoTextEl.innerText = "🎉 Tournament Winner Reward: Base Delivery bilkul FREE hai!";
+            return;
+        }
         if (deliveryFeeFlat === 0) {
             promoTextEl.innerText = "Delivery bilkul Free hai sabhi orders par!";
         } else if (deliveryFeeThreshold > 0) {
@@ -5156,6 +5274,7 @@ html, body {
                 updateDeliveryPromoText();
                 updateCartUI();
                 renderAdminQRCodeInCheckout();
+                loadCustomerRewards();
             })
             .catch(err => console.error("Error loading delivery settings:", err));
     }
