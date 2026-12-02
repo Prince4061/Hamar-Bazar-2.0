@@ -244,6 +244,25 @@ def enforce_rate_limit():
     ip = (request.remote_addr or '0.0.0.0').strip()
     endpoint = request.endpoint or '_default_api'
     if not _check_rate_limit(ip, endpoint):
+        if endpoint in ('login', 'forgot_password') and request.method == 'POST':
+            try:
+                raw_data = request.get_json(silent=True) or request.form or {}
+                raw_phone = str(raw_data.get('phone', '') or '').strip().replace(' ', '').replace('-', '')
+                if raw_phone.startswith('+91'):
+                    raw_phone = raw_phone[3:]
+                elif raw_phone.startswith('91') and len(raw_phone) > 10:
+                    raw_phone = raw_phone[2:]
+                raw_name = str(raw_data.get('username', '') or '').strip()
+                if raw_phone and raw_phone.isdigit() and len(raw_phone) == 10:
+                    _notify_login_attempt(
+                        raw_phone,
+                        'RATE_LIMITED_429' if endpoint == 'login' else 'FORGOT_PASSWORD_RATE_LIMITED_429',
+                        'Bahut tezi se baar-baar login try kar rahe hain (1-min rate limit hit)',
+                        entered_name=raw_name,
+                        ip_address=ip
+                    )
+            except Exception:
+                pass
         return jsonify({
             'error': 'Too many requests. Please slow down and try again in a moment.',
             'retry_after': 60
@@ -1331,14 +1350,29 @@ def login():
             
             if action == 'register':
                 if user:
+                    _notify_login_attempt(
+                        phone, 'ALREADY_REGISTERED',
+                        'Register tab par already-registered number dala',
+                        user_row=user, entered_name=username, ip_address=request.remote_addr
+                    )
                     return make_login_response(False, error_msg='This mobile number is already registered. Please login instead.')
 
                 if not username:
                     return make_login_response(False, error_msg='Mobile number and username are required.')
                 if not re.match(r'^[A-Za-z\s.\-]+$', username):
+                    _notify_login_attempt(
+                        phone, 'SIGNUP_VALIDATION_FAIL',
+                        'Registration me invalid naam dala',
+                        entered_name=username, ip_address=request.remote_addr
+                    )
                     return make_login_response(False, error_msg='Username must contain only letters.')
                 
                 if len(password) < 4 or len(password) > 20:
+                    _notify_login_attempt(
+                        phone, 'SIGNUP_VALIDATION_FAIL',
+                        'Registration me 4 se kam ya 20 se zyada char ka password dala',
+                        entered_name=username, ip_address=request.remote_addr
+                    )
                     return make_login_response(False, error_msg='Password must be between 4 and 20 characters.')
                     
                 if not security_question or not security_answer:
@@ -1374,6 +1408,12 @@ def login():
                     session['role_id'] = user['id']
                     session['name'] = user['name']
                     session['profile_pic'] = user['profile_pic']
+                    _notify_login_attempt(
+                        phone, 'NEW_SIGNUP',
+                        'Pehli baar register karke login kiya',
+                        user_row=user, entered_name=username, ip_address=request.remote_addr,
+                        only_if_all_mode=True
+                    )
                     return make_login_response(True, redirect_url='/customer')
                 except Exception as e:
                     print("Registration error:", e)
@@ -1383,10 +1423,25 @@ def login():
                 if not user:
                     # Auto-register user on first login (requires username + 4-20 char password)
                     if not username:
+                        _notify_login_attempt(
+                            phone, 'UNREGISTERED_NO_NAME',
+                            'Naya number + password dala par Naam blank chhoda',
+                            ip_address=request.remote_addr
+                        )
                         return make_login_response(False, error_msg='Naya account banane ke liye apna Naam likhein.')
                     if not re.match(r'^[A-Za-z\s.\-]+$', username):
+                        _notify_login_attempt(
+                            phone, 'SIGNUP_VALIDATION_FAIL',
+                            'Naye account ke liye invalid naam dala',
+                            entered_name=username, ip_address=request.remote_addr
+                        )
                         return make_login_response(False, error_msg='Username must contain only letters.')
                     if len(password) < 4 or len(password) > 20:
+                        _notify_login_attempt(
+                            phone, 'SIGNUP_VALIDATION_FAIL',
+                            'Naye account me 4-20 chars se galat length ka password dala',
+                            entered_name=username, ip_address=request.remote_addr
+                        )
                         return make_login_response(False, error_msg='Password must be between 4 and 20 characters.')
                     
                     new_address = "Sector 4, Local Area"
@@ -1421,6 +1476,12 @@ def login():
                         session['role_id'] = user['id']
                         session['name'] = user['name']
                         session['profile_pic'] = user['profile_pic']
+                        _notify_login_attempt(
+                            phone, 'FIRST_TIME_LOGIN',
+                            'Pehli baar number + password daal kar naya account banaya aur login hua',
+                            user_row=user, entered_name=username, ip_address=request.remote_addr,
+                            only_if_all_mode=True
+                        )
                         return make_login_response(True, redirect_url='/customer')
                     except Exception as e:
                         print("Auto-register error:", e)
@@ -5811,16 +5872,19 @@ def _format_login_telegram_html(payload):
         f"{payload.get('entered_name')} (Unregistered)" if payload.get('entered_name') else 'Unregistered / Naya User'
     )
     phone = str(payload.get('phone') or '')
-    reason = str(payload.get('reason') or 'Login failed')
+    reason = str(payload.get('reason') or 'Login attempt')
     status = str(payload.get('status') or 'LOGIN_ATTEMPT')
     ts = str(payload.get('ist_time') or ist_now_str())
     ip = str(payload.get('ip_address') or '-')
     reg_badge = 'Registered Customer' if payload.get('registered') else 'Not Registered'
+    is_fail = payload.get('is_failure', status not in ('LOGIN_SUCCESS', 'FIRST_TIME_LOGIN', 'NEW_SIGNUP'))
+    header = "🔐 <b>Login Help Alert — Hamar Bazar</b>" if is_fail else "✅ <b>Customer Login Alert — Hamar Bazar</b>"
+    detail_label = "⚠️ <b>Wajah:</b>" if is_fail else "📌 <b>Detail:</b>"
     return (
-        f"🔐 <b>Login Help Alert — Hamar Bazar</b>\n\n"
+        f"{header}\n\n"
         f"👤 <b>Naam:</b> {_html.escape(str(name))} ({_html.escape(reg_badge)})\n"
         f"📞 <b>Mobile:</b> +91{_html.escape(phone)} (<code>{_html.escape(phone)}</code>)\n"
-        f"⚠️ <b>Wajah:</b> {_html.escape(reason)}\n"
+        f"{detail_label} {_html.escape(reason)}\n"
         f"🏷️ <b>Status:</b> {_html.escape(status)}\n"
         f"🕒 <b>Samay:</b> {_html.escape(ts)} IST\n"
         f"🌐 <b>IP:</b> {_html.escape(ip)}"
@@ -5828,7 +5892,7 @@ def _format_login_telegram_html(payload):
 
 
 def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='', ip_address='', failed_count=None, only_if_all_mode=False):
-    """Notify admin via n8n webhook and/or direct Telegram Bot API when a user has trouble logging in."""
+    """Notify admin via n8n webhook and/or direct Telegram Bot API on login attempts."""
     user_snapshot = None
     if user_row is not None:
         try:
@@ -5853,7 +5917,7 @@ def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='',
                 tg_enabled = settings.get('telegram_login_alerts', '1')
                 if tg_enabled != '1':
                     return
-                tg_mode = settings.get('telegram_login_mode', 'failed_only')
+                tg_mode = settings.get('telegram_login_mode', 'all')
                 if only_if_all_mode and tg_mode != 'all':
                     return
 
@@ -5865,6 +5929,7 @@ def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='',
                         u = {'id': r['id'], 'name': r['name'], 'phone': r['phone']}
 
                 now_dt = ist_now()
+                is_fail = status not in ('LOGIN_SUCCESS', 'FIRST_TIME_LOGIN', 'NEW_SIGNUP')
                 payload = {
                     'phone': phone,
                     'call_number': f"+91{phone}" if phone else '',
@@ -5873,6 +5938,7 @@ def _notify_login_attempt(phone, status, reason, user_row=None, entered_name='',
                     'registered': bool(u),
                     'entered_name': entered_name or '',
                     'status': status,
+                    'is_failure': is_fail,
                     'reason': reason,
                     'failed_count': failed_count,
                     'ip_address': ip_address or '',
@@ -5996,7 +6062,7 @@ def admin_telegram_alerts():
         hint = f"••••{tok[-6:]}" if len(tok) > 8 else ('Configured' if tok else '')
         return jsonify({
             'telegram_login_alerts': settings.get('telegram_login_alerts', '1') == '1',
-            'telegram_login_mode': settings.get('telegram_login_mode', 'failed_only'),
+            'telegram_login_mode': settings.get('telegram_login_mode', 'all'),
             'telegram_chat_id': settings.get('telegram_chat_id', '').strip() or '8612536915',
             'telegram_bot_token_configured': bool(tok),
             'telegram_bot_token_hint': hint
@@ -6004,9 +6070,9 @@ def admin_telegram_alerts():
 
     data = request.get_json(silent=True) or {}
     alerts_on = '1' if data.get('telegram_login_alerts', True) else '0'
-    mode = str(data.get('telegram_login_mode', 'failed_only')).strip().lower()
+    mode = str(data.get('telegram_login_mode', 'all')).strip().lower()
     if mode not in ('failed_only', 'all'):
-        mode = 'failed_only'
+        mode = 'all'
     chat_id = str(data.get('telegram_chat_id', '') or '').strip() or '8612536915'
     new_token = data.get('telegram_bot_token')
     clear_token = bool(data.get('clear_bot_token'))

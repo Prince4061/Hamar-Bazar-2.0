@@ -200,7 +200,7 @@
     {
       "parameters": {
         "chatId": "8612536915",
-        "text": "={{ '🔐 <b>Login Help Alert — Hamar Bazar</b>\\n\\n👤 <b>Naam:</b> ' + ($json.body.data.customer_name || ($json.body.data.entered_name ? ($json.body.data.entered_name + ' (Unregistered)') : 'Unregistered / Naya User')) + '\\n📞 <b>Mobile:</b> +91' + ($json.body.data.phone || '') + ' (<code>' + ($json.body.data.phone || '') + '</code>)\\n⚠️ <b>Wajah:</b> ' + ($json.body.data.reason || 'Login failed') + '\\n🏷️ <b>Status:</b> ' + ($json.body.data.status || 'LOGIN_ATTEMPT') + '\\n🕒 <b>Samay:</b> ' + ($json.body.data.ist_time || $json.body.timestamp || '') }}",
+        "text": "={{ ($json.body.data.is_failure === false ? '✅ <b>Customer Login Alert — Hamar Bazar</b>' : '🔐 <b>Login Help Alert — Hamar Bazar</b>') + '\\n\\n👤 <b>Naam:</b> ' + ($json.body.data.customer_name || ($json.body.data.entered_name ? ($json.body.data.entered_name + ' (Unregistered)') : 'Unregistered / Naya User')) + '\\n📞 <b>Mobile:</b> +91' + ($json.body.data.phone || '') + ' (<code>' + ($json.body.data.phone || '') + '</code>)\\n' + ($json.body.data.is_failure === false ? '📌 <b>Detail:</b> ' : '⚠️ <b>Wajah:</b> ') + ($json.body.data.reason || 'Login attempt') + '\\n🏷️ <b>Status:</b> ' + ($json.body.data.status || 'LOGIN_ATTEMPT') + '\\n🕒 <b>Samay:</b> ' + ($json.body.data.ist_time || $json.body.timestamp || '') }}",
         "additionalFields": {
           "appendAttribution": false,
           "parse_mode": "HTML"

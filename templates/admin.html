@@ -3215,8 +3215,8 @@
                             <div>
                                 <label style="display:block; font-size:0.78rem; font-weight:700; color:#0c4a6e; margin-bottom:6px;">Kab Alert Bhejein?</label>
                                 <select id="tg-login-mode" style="width: 100%; padding: 9px 12px; border: 1px solid #bae6fd; border-radius: 8px; font-size: 0.85rem; background: #fff;">
-                                    <option value="failed_only">Sirf Failed Login / Forgot Password Help Par (Recommended)</option>
-                                    <option value="all">Har Login Attempt Par (Success + Failed)</option>
+                                    <option value="all" selected>Har Login Attempt Par (1st se 10th+, Sahi + Galat Password Sab)</option>
+                                    <option value="failed_only">Sirf Failed Login / Forgot Password Help Par</option>
                                 </select>
                             </div>
                         </div>
@@ -8514,7 +8514,7 @@
                     const badge = document.getElementById('tg-login-status-badge');
                     if (en) en.checked = !!d.telegram_login_alerts;
                     if (ch) ch.value = d.telegram_chat_id || '8612536915';
-                    if (md) md.value = d.telegram_login_mode || 'failed_only';
+                    if (md) md.value = d.telegram_login_mode || 'all';
                     if (tk) tk.value = '';
                     if (hint) {
                         hint.innerText = d.telegram_bot_token_configured
