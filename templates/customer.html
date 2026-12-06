@@ -1137,22 +1137,7 @@ html, body {
                 <h4 class="acc-section-title"><i data-lucide="shield-check"></i> Security</h4>
                 <div class="acc-field">
                     <label class="acc-label">Naya Password <span style="text-transform:none; font-weight:600; color:var(--text-muted);">(khaali chhodein to purana rahega)</span></label>
-                    <input type="password" id="profile-password-input" class="acc-input" placeholder="Naya password (optional)">
-                </div>
-                <div class="acc-field">
-                    <label class="acc-label">Security Question</label>
-                    <select id="profile-question-select" class="acc-select">
-                        <option value="">Select a security question</option>
-                        <option value="What is your childhood nickname?">What is your childhood nickname?</option>
-                        <option value="What is your favorite color?">What is your favorite color?</option>
-                        <option value="What is the name of your first school?">What is the name of your first school?</option>
-                        <option value="In which city were you born?">In which city were you born?</option>
-                        <option value="What is your pet's name?">What is your pet's name?</option>
-                    </select>
-                </div>
-                <div class="acc-field">
-                    <label class="acc-label">Security Answer <span style="text-transform:none; font-weight:600; color:var(--text-muted);">(password bhoolne par kaam aayega; badalna ho tabhi likhein)</span></label>
-                    <input type="text" id="profile-answer-input" class="acc-input" placeholder="Naya jawab (optional)" autocomplete="off">
+                    <input type="password" id="profile-password-input" class="acc-input" placeholder="Naya password (optional)" autocomplete="new-password">
                 </div>
             </div>
 
@@ -1614,7 +1599,6 @@ html, body {
 
     let customerName = "";
     let customerPhone = "";
-    let customerSecurityQuestion = "";
     let customerProfilePic = {{ (session.get('profile_pic') or '') | tojson }};
     let currentShopId = null;
     let productsList = [];
@@ -2232,8 +2216,6 @@ html, body {
             const heroPhone = document.getElementById("acc-hero-phone"); if (heroPhone) heroPhone.innerText = customerPhone ? ('+91 ' + customerPhone) : '—';
             document.getElementById("profile-address-input").value = document.getElementById("sidebar-address-display").innerText.trim();
             document.getElementById("profile-password-input").value = "";
-            document.getElementById("profile-question-select").value = customerSecurityQuestion;
-            document.getElementById("profile-answer-input").value = "";
             loadCustomerAboutTeamPhoto();
         } else if (tabId === 'services') {
             loadLocalServices();
@@ -2990,7 +2972,6 @@ html, body {
                 
                 customerName = {{ (current_user.name or '') | tojson }};
                 customerPhone = {{ (current_user.phone or '') | tojson }};
-                customerSecurityQuestion = {{ (current_user.security_question or '') | tojson }};
         {% endif %}
         
         const phoneDisplay = document.getElementById("sidebar-customer-phone-display");
@@ -4590,22 +4571,12 @@ html, body {
         const nameInput = document.getElementById("profile-name-input").value.trim();
         const addressInput = document.getElementById("profile-address-input").value.trim();
         const passwordInput = document.getElementById("profile-password-input").value.trim();
-        const questionInput = document.getElementById("profile-question-select").value.trim();
-        const answerInput = document.getElementById("profile-answer-input").value.trim();
         const errorDiv = document.getElementById("profile-error-msg");
         
         errorDiv.style.display = "none";
         
         if (!nameInput || !addressInput) {
             const msg = "Name aur Address zaroori hain.";
-            errorDiv.innerText = msg;
-            errorDiv.style.display = "block";
-            errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
-            showAestheticToast(msg, "error");
-            return;
-        }
-        if ((questionInput && !answerInput) || (!questionInput && answerInput)) {
-            const msg = "Security Question aur Answer dono saath me bharein.";
             errorDiv.innerText = msg;
             errorDiv.style.display = "block";
             errorDiv.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -4632,9 +4603,7 @@ html, body {
                 customer_id: customerId,
                 name: nameInput,
                 address: addressInput,
-                password: passwordInput,
-                security_question: questionInput,
-                security_answer: answerInput
+                password: passwordInput
             })
         })
         .then(res => res.json())
@@ -4644,9 +4613,7 @@ html, body {
                 customerName = nameInput;
                 syncAddressAcrossUI(addressInput);
                 const heroName = document.getElementById("acc-hero-name"); if (heroName) heroName.innerText = nameInput;
-                if (questionInput) customerSecurityQuestion = questionInput;
                 document.getElementById("profile-password-input").value = "";
-                document.getElementById("profile-answer-input").value = "";
                 showAestheticToast("Profile & Delivery Address updated successfully!", "success");
                 refreshIcons();
             } else {

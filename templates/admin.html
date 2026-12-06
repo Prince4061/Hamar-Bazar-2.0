@@ -2937,8 +2937,9 @@
 
                 <!-- Registered Users Database -->
                 <div class="dashboard-card" style="margin-top: 20px;">
-                    <div class="card-header-row">
+                    <div class="card-header-row" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;">
                         <h3 class="card-title-text"><i data-lucide="users" style="color: var(--primary-accent);"></i> Registered Users Database</h3>
+                        <input type="text" id="registered-users-search" class="form-input-staff" placeholder="Search by User ID, Name or Phone..." oninput="filterRegisteredUsers()" style="max-width: 280px; width: 100%; padding: 8px 12px; font-size: 0.85rem; margin: 0;">
                     </div>
                     
                     <div class="table-responsive-wrapper" style="max-height: 500px; overflow-y: auto;">
@@ -4510,6 +4511,11 @@
         function gsGoUser(userId) {
             clearGlobalSearch();
             switchTab('userinfo');
+            const userSearch = document.getElementById("registered-users-search");
+            if (userSearch) {
+                userSearch.value = "";
+                filterRegisteredUsers();
+            }
             gsFlashRow(`#registered-users-rows tr[data-user-id="${userId}"]`);
         }
 
@@ -5713,10 +5719,24 @@
                         `;
                         registeredUsersContainer.appendChild(tr);
                     });
+                    filterRegisteredUsers();
                 } else {
                     registeredUsersContainer.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--text-muted);">No users found</td></tr>`;
                 }
             }
+        }
+
+        function filterRegisteredUsers() {
+            const searchInput = document.getElementById("registered-users-search");
+            const tbody = document.getElementById("registered-users-rows");
+            if (!searchInput || !tbody) return;
+            const query = (searchInput.value || "").trim().toLowerCase();
+            const rows = tbody.querySelectorAll("tr");
+            rows.forEach(tr => {
+                if (!tr.dataset.userId) return;
+                const text = (tr.innerText || "").toLowerCase();
+                tr.style.display = (!query || text.includes(query)) ? "" : "none";
+            });
         }
 
         // Load Products Catalog

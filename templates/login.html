@@ -141,27 +141,8 @@
                         </span>
                     </div>
 
-                    <div id="forgot-password-link-wrapper" style="display: none; text-align: right; margin-top: -4px; margin-bottom: 12px;">
-                        <a href="#" onclick="showForgotPasswordModal(event)" style="font-size: 0.8rem; color: var(--primary-accent); font-weight: 700; text-decoration: none;">Forgot Password?</a>
-                    </div>
-
-                    <div id="registration-fields-wrapper" style="display: none; border-top: 1px solid var(--border-color); padding-top: 12px; margin-top: 12px; margin-bottom: 12px;">
-                        <p class="auto-signup-note" style="margin-bottom: 12px; color: var(--primary-accent); font-weight: 700; font-size:0.75rem;">Registration Details (Choose Security Question):</p>
-                        
-                        <div class="form-group" style="margin-bottom: 12px;">
-                            <select id="customer-security-question" name="security_question" class="form-input-staff" style="width: 100%; padding: 10px; font-size:0.9rem; background: white; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
-                                <option value="">Select a security question</option>
-                                <option value="What is your childhood nickname?">What is your childhood nickname?</option>
-                                <option value="What is your favorite color?">What is your favorite color?</option>
-                                <option value="What is the name of your first school?">What is the name of your first school?</option>
-                                <option value="In which city were you born?">In which city were you born?</option>
-                                <option value="What is your pet's name?">What is your pet's name?</option>
-                            </select>
-                        </div>
-
-                        <div class="form-group" style="margin-bottom: 0;">
-                            <input type="text" id="customer-security-answer" name="security_answer" class="form-input-staff" placeholder="Enter security answer">
-                        </div>
+                    <div id="forgot-password-link-wrapper" style="display: block; text-align: right; margin-top: -4px; margin-bottom: 12px;">
+                        <a id="forgot-password-wa-link" href="https://wa.me/916263210328?text=Namaste%2C%20main%20Hamar%20Bazaar%20ka%20apna%20password%20bhool%20gaya%20hoon.%20Kripya%20mera%20password%20reset%20kar%20dein." target="_blank" rel="noopener noreferrer" style="font-size: 0.8rem; color: #16a34a; font-weight: 700; text-decoration: none;">Forgot Password? WhatsApp par reset karein →</a>
                     </div>
 
                     <button type="submit" class="btn-send-otp" id="submit-login-btn">Login</button>
@@ -184,40 +165,6 @@
     </div>
 </div>
 
-<!-- Forgot Password Modal -->
-<div id="forgot-password-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-    <div class="login-card-desktop" style="max-width: 400px; width: 100%; position: relative; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04); background: white;">
-        <button onclick="closeForgotPasswordModal()" style="position: absolute; top: 12px; right: 12px; border: none; background: transparent; font-size: 1.5rem; font-weight: 700; cursor: pointer; color: var(--text-secondary);">&times;</button>
-        <h3 style="font-size: 1.25rem; font-weight: 800; color: var(--text-primary); margin-bottom: 8px; font-family: 'Outfit', sans-serif;">Reset Password</h3>
-        <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 16px;">Apna security question verify karke password reset karein.</p>
-        
-        <div id="forgot-error-msg" class="login-error-alert" style="display: none; margin-bottom: 12px;"></div>
-        <div id="forgot-success-msg" class="login-error-alert" style="display: none; margin-bottom: 12px; background: #e6fcf5; color: #0ca678; border-color: #c3fae8;"></div>
-
-        <div class="form-group" style="margin-bottom: 12px;">
-            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">Mobile Number</label>
-            <input type="tel" id="forgot-phone" class="form-input-staff" readonly style="background: #f1f5f9; cursor: not-allowed; width: 100%; padding: 10px; font-size:0.9rem;">
-        </div>
-
-        <div class="form-group" style="margin-bottom: 12px;">
-            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">Security Question</label>
-            <input type="text" id="forgot-question-display" class="form-input-staff" readonly style="background: #f1f5f9; cursor: not-allowed; width: 100%; padding: 10px; font-size:0.9rem;">
-        </div>
-
-        <div class="form-group" style="margin-bottom: 12px;">
-            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">Security Answer</label>
-            <input type="text" id="forgot-answer" class="form-input-staff" placeholder="Enter answer" style="width: 100%; padding: 10px; font-size:0.9rem;">
-        </div>
-
-        <div class="form-group" style="margin-bottom: 16px;">
-            <label style="font-weight: 700; font-size: 0.8rem; display: block; margin-bottom: 4px; color: var(--text-secondary);">New Password (4-20 characters)</label>
-            <input type="password" id="forgot-new-password" class="form-input-staff" placeholder="Enter new password (4-20 chars)" minlength="4" maxlength="20" style="width: 100%; padding: 10px; font-size:0.9rem;">
-        </div>
-
-        <button onclick="submitForgotPassword()" class="btn-send-otp" style="width: 100%; padding: 12px; margin-top: 8px;">Reset Password & Login</button>
-    </div>
-</div>
-
 <script>
     let isSignUpMode = false;
 
@@ -232,6 +179,7 @@
         }
 
         // Check if phone exists on input/change/autofill
+        updateForgotPasswordWaLink();
         const phoneField = document.getElementById("customer-phone");
         if (phoneField) {
             phoneField.addEventListener("input", checkPhoneNumber);
@@ -298,11 +246,8 @@
         const title = document.getElementById("login-card-title");
         const subtitle = document.getElementById("login-card-subtitle");
         const topBtn = document.getElementById("toggle-signup-btn");
-        const regWrapper = document.getElementById("registration-fields-wrapper");
         const forgotLink = document.getElementById("forgot-password-link-wrapper");
         const submitBtn = document.getElementById("submit-login-btn");
-        const questionSelect = document.getElementById("customer-security-question");
-        const answerInput = document.getElementById("customer-security-answer");
         const errorDiv = document.getElementById("login-error-msg");
         const actionField = document.getElementById("customer-login-action");
         
@@ -313,10 +258,7 @@
             title.innerText = "Sign Up for Hamar Bazaar";
             subtitle.innerText = "Create a new account to continue";
             topBtn.innerText = "Existing User? Login";
-            regWrapper.style.display = "block";
-            questionSelect.setAttribute("required", "required");
-            answerInput.setAttribute("required", "required");
-            forgotLink.style.display = "none";
+            if (forgotLink) forgotLink.style.display = "none";
             submitBtn.innerText = "Sign Up";
             if (actionField) actionField.value = "register";
             setUsernameFieldVisibility(true, true);
@@ -324,14 +266,34 @@
             title.innerText = "Welcome to Hamar Bazaar";
             subtitle.innerText = "Login to continue";
             topBtn.innerText = "New User? Sign up";
-            regWrapper.style.display = "none";
-            questionSelect.removeAttribute("required");
-            answerInput.removeAttribute("required");
+            if (forgotLink) forgotLink.style.display = "block";
             submitBtn.innerText = "Login";
             if (actionField) actionField.value = "login";
             setUsernameFieldVisibility(true, false);
         }
+        updateForgotPasswordWaLink();
         checkPhoneNumber();
+    }
+
+    function normalizeTenDigitPhone(raw) {
+        let phone = (raw || "").trim().replace(/\s+/g, '').replace(/-/g, '');
+        if (phone.startsWith('+91')) {
+            phone = phone.substring(3);
+        } else if (phone.startsWith('91') && phone.length > 10) {
+            phone = phone.substring(2);
+        }
+        return phone;
+    }
+
+    function updateForgotPasswordWaLink(normalizedPhone) {
+        const waLink = document.getElementById("forgot-password-wa-link");
+        if (!waLink) return;
+        const phoneField = document.getElementById("customer-phone");
+        const phone = normalizedPhone !== undefined ? normalizedPhone : normalizeTenDigitPhone(phoneField ? phoneField.value : "");
+        const msg = (phone.length === 10 && /^\d+$/.test(phone))
+            ? `Namaste, main Hamar Bazaar ka apna password bhool gaya hoon. Mera registered mobile number +91 ${phone} hai. Kripya mera password reset kar dein.`
+            : `Namaste, main Hamar Bazaar ka apna password bhool gaya hoon. Kripya mera password reset kar dein. Mera registered mobile number: `;
+        waLink.href = `https://wa.me/916263210328?text=${encodeURIComponent(msg)}`;
     }
 
     let _lastCheckedPhone = "";
@@ -339,12 +301,8 @@
         const phoneField = document.getElementById("customer-phone");
         if (!phoneField) return;
         
-        let phone = phoneField.value.trim().replace(/\s+/g, '').replace(/-/g, '');
-        if (phone.startsWith('+91')) {
-            phone = phone.substring(3);
-        } else if (phone.startsWith('91') && phone.length > 10) {
-            phone = phone.substring(2);
-        }
+        const phone = normalizeTenDigitPhone(phoneField.value);
+        updateForgotPasswordWaLink(phone);
         
         const forgotLink = document.getElementById("forgot-password-link-wrapper");
         const errorDiv = document.getElementById("login-error-msg");
@@ -364,7 +322,7 @@
                     } else {
                         if (errorDiv) errorDiv.style.display = "none";
                         submitBtn.disabled = false;
-                        forgotLink.style.display = "block";
+                        if (forgotLink) forgotLink.style.display = "block";
                         // Registered user: hide username field — only phone + password needed!
                         setUsernameFieldVisibility(false, false);
                         setPhoneStatusNote("✅ Registered number! Naam likhne ki zaroorat nahi — sirf Password daal kar Login karein.", "success");
@@ -380,7 +338,7 @@
                         setUsernameFieldVisibility(true, true);
                         setPhoneStatusNote("Naya number hai! Naam aur Password (4-20 chars) daalein — account auto-create ho jayega.", "info");
                         submitBtn.disabled = false;
-                        forgotLink.style.display = "none";
+                        if (forgotLink) forgotLink.style.display = "none";
                     }
                 }
             })
@@ -391,8 +349,8 @@
             if (errorDiv) errorDiv.style.display = "none";
             submitBtn.disabled = false;
             setUsernameFieldVisibility(true, isSignUpMode);
-            if (!isSignUpMode) {
-                forgotLink.style.display = "none";
+            if (!isSignUpMode && forgotLink) {
+                forgotLink.style.display = "block";
             }
         }
     }
@@ -424,113 +382,5 @@
         });
     });
 
-    // --- Forgot Password Modal Functions ---
-    function showForgotPasswordModal(event) {
-        if (event) event.preventDefault();
-        let phone = document.getElementById("customer-phone").value.trim().replace(/\s+/g, '').replace(/-/g, '');
-        if (phone.startsWith('+91')) {
-            phone = phone.substring(3);
-        } else if (phone.startsWith('91') && phone.length > 10) {
-            phone = phone.substring(2);
-        }
-        
-        if (!phone || phone.length !== 10 || !/^\d+$/.test(phone)) {
-            alert("Pehle input field me apna sahi 10-digit mobile number enter karein.");
-            return;
-        }
-
-        fetch(`/api/check-phone?phone=${phone}`)
-        .then(res => res.json())
-        .then(data => {
-            if (data.exists) {
-                document.getElementById("forgot-phone").value = phone;
-                document.getElementById("forgot-question-display").value = data.security_question || "Security Question is not configured for this account. Contact Admin.";
-                document.getElementById("forgot-answer").value = "";
-                document.getElementById("forgot-new-password").value = "";
-                document.getElementById("forgot-error-msg").style.display = "none";
-                document.getElementById("forgot-success-msg").style.display = "none";
-                
-                document.getElementById("forgot-password-modal").style.display = "flex";
-            } else {
-                alert("Yeh mobile number registered nahi hai.");
-            }
-        })
-        .catch(err => {
-            console.error("Error fetching question:", err);
-            alert("Connection error. Try again.");
-        });
-    }
-
-    function closeForgotPasswordModal() {
-        document.getElementById("forgot-password-modal").style.display = "none";
-    }
-
-    function submitForgotPassword() {
-        const phone = document.getElementById("forgot-phone").value;
-        const answer = document.getElementById("forgot-answer").value.trim();
-        const newPassword = document.getElementById("forgot-new-password").value.trim();
-        const errorDiv = document.getElementById("forgot-error-msg");
-        const successDiv = document.getElementById("forgot-success-msg");
-
-        errorDiv.style.display = "none";
-        successDiv.style.display = "none";
-
-        if (!answer || !newPassword) {
-            errorDiv.innerText = "Security Answer aur New Password dono zaroori hain.";
-            errorDiv.style.display = "block";
-            return;
-        }
-
-        if (newPassword.length < 4 || newPassword.length > 20) {
-            errorDiv.innerText = "New Password 4 se 20 characters ka hona chahiye.";
-            errorDiv.style.display = "block";
-            return;
-        }
-
-        fetch("/api/forgot-password", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                phone: phone,
-                security_answer: answer,
-                new_password: newPassword
-            })
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (data.success) {
-                successDiv.innerText = "Password reset ho gaya hai! Logging in...";
-                successDiv.style.display = "block";
-                
-                // Auto-login with phone + new password
-                document.getElementById("customer-password").value = newPassword;
-                setTimeout(() => {
-                    closeForgotPasswordModal();
-                    fetch('/login', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ phone: phone, password: newPassword, action: 'login' })
-                    })
-                    .then(r => r.json())
-                    .then(res => {
-                        if (res.success && res.redirect) {
-                            window.location.href = res.redirect;
-                        }
-                    })
-                    .catch(() => {});
-                }, 1000);
-            } else {
-                errorDiv.innerText = data.error || "Reset verify karne me fail hua.";
-                errorDiv.style.display = "block";
-            }
-        })
-        .catch(err => {
-            console.error("Forgot password API error:", err);
-            errorDiv.innerText = "Server communication failure.";
-            errorDiv.style.display = "block";
-        });
-    }
 </script>
 {% endblock %}

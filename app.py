@@ -263,6 +263,8 @@ def enforce_rate_limit():
                     )
             except Exception:
                 pass
+        if request.headers.get('HX-Request') == 'true' and endpoint in ('login', 'staff_login'):
+            return make_login_response(False, error_msg='Too many login attempts. Please wait 1 minute and try again.')
         return jsonify({
             'error': 'Too many requests. Please slow down and try again in a moment.',
             'retry_after': 60
@@ -468,10 +470,10 @@ def _load_admin_password_hash():
 ADMIN_PASSWORD_HASH = _load_admin_password_hash()
 
 def _recent_failures(cursor, key, ip, minutes=15):
-    """Number of failed attempts recorded for this account key or IP in the last N minutes."""
+    """Number of failed attempts recorded for this account key in the last N minutes (per-account so shared IPs are not locked out)."""
     since = (ist_now() - timedelta(minutes=minutes)).strftime('%Y-%m-%d %H:%M:%S')
     try:
-        cursor.execute("SELECT COUNT(*) FROM failed_logins WHERE (username = ? OR ip_address = ?) AND timestamp >= ?", (key, ip, since))
+        cursor.execute("SELECT COUNT(*) FROM failed_logins WHERE username = ? AND timestamp >= ?", (key, since))
         return cursor.fetchone()[0] or 0
     except Exception as e:
         print("Failed to query failed logins:", e)
@@ -1375,15 +1377,12 @@ def login():
                     )
                     return make_login_response(False, error_msg='Password must be between 4 and 20 characters.')
                     
-                if not security_question or not security_answer:
-                    return make_login_response(False, error_msg='Security question and answer are required for registration.')
-                    
                 new_address = "Sector 4, Local Area"
                 try:
                     hashed_pass = generate_password_hash(password)
                     cursor.execute(
                         "INSERT INTO users (name, phone, address, password, security_question, security_answer) VALUES (?, ?, ?, ?, ?, ?)",
-                        (username, phone, new_address, hashed_pass, security_question, hash_security_answer(security_answer))
+                        (username, phone, new_address, hashed_pass, security_question or None, hash_security_answer(security_answer) if security_answer else None)
                     )
                     db.commit()
                     new_id = cursor.lastrowid
@@ -1533,7 +1532,7 @@ def login():
 
                 # Clear prior failed attempts on successful login
                 try:
-                    cursor.execute("DELETE FROM failed_logins WHERE username = ? OR ip_address = ?", (phone, request.remote_addr))
+                    cursor.execute("DELETE FROM failed_logins WHERE username = ?", (phone,))
                     db.commit()
                 except Exception:
                     pass
@@ -1581,88 +1580,20 @@ def check_phone():
         
     db = get_db()
     cursor = db.cursor()
-    cursor.execute("SELECT security_question FROM users WHERE phone = ?", (phone,))
+    cursor.execute("SELECT id FROM users WHERE phone = ?", (phone,))
     row = cursor.fetchone()
     if row:
         # Note: the account holder's name is intentionally NOT returned (no PII for unauthenticated callers)
-        return jsonify({
-            'exists': True,
-            'security_question': row['security_question'] or ""
-        })
+        return jsonify({'exists': True})
     return jsonify({'exists': False})
 
 @app.route('/api/forgot-password', methods=['POST'])
 @csrf.exempt
 def forgot_password():
-    if request.is_json:
-        data = request.json
-    else:
-        data = request.form
-    phone = data.get('phone', '').strip().replace(" ", "").replace("-", "")
-    answer = data.get('security_answer', '').strip().lower()
-    new_password = data.get('new_password', '').strip()
-    
-    if phone.startswith('+91'):
-        phone = phone[3:]
-    elif phone.startswith('91') and len(phone) > 10:
-        phone = phone[2:]
-        
-    if not phone or not answer or not new_password:
-        return jsonify({'success': False, 'error': 'Phone number, Security Answer, and New Password are required.'}), 400
-        
-    if len(new_password) < 4 or len(new_password) > 20:
-        return jsonify({'success': False, 'error': 'Password must be between 4 and 20 characters.'}), 400
-        
-    db = get_db()
-    cursor = db.cursor()
-    reset_key = f"reset:{phone}"
-    # Brute-force protection: max 5 wrong answers per account / IP in 15 minutes
-    reset_fail_count = _recent_failures(cursor, reset_key, request.remote_addr)
-    if reset_fail_count >= 5:
-        _notify_login_attempt(
-            phone, 'FORGOT_PASSWORD_LOCKED',
-            'Forgot Password par 5+ baar galat security answer dala — Admin help chahiye',
-            ip_address=request.remote_addr, failed_count=reset_fail_count
-        )
-        return jsonify({'success': False, 'error': 'Bahut zyada galat koshish. 15 minute baad dobara try karein.'}), 429
-    cursor.execute("SELECT id, name, phone, security_answer, is_blocked FROM users WHERE phone = ?", (phone,))
-    row = cursor.fetchone()
-    if not row:
-        _record_failure(db, cursor, reset_key, request.remote_addr)
-        _notify_login_attempt(
-            phone, 'FORGOT_PASSWORD_UNKNOWN',
-            'Unregistered number se password reset ki koshish',
-            ip_address=request.remote_addr
-        )
-        return jsonify({'success': False, 'error': 'Incorrect security answer.'}), 400
-    if row['is_blocked']:
-        return jsonify({'success': False, 'error': 'Your account has been blocked. Please contact support.'}), 403
-        
-    db_answer = row['security_answer']
-    if not db_answer:
-        _notify_login_attempt(
-            phone, 'FORGOT_PASSWORD_NO_QUESTION',
-            'Security question set nahi hai — customer password reset nahi kar pa raha',
-            user_row=row, ip_address=request.remote_addr
-        )
-        return jsonify({'success': False, 'error': 'Security question was not set for this account. Please contact Admin.'}), 400
-        
-    if not check_security_answer(db_answer, answer):
-        _record_failure(db, cursor, reset_key, request.remote_addr)
-        _notify_login_attempt(
-            phone, 'FORGOT_PASSWORD_FAIL',
-            'Forgot Password par galat security answer dala — customer ko help chahiye',
-            user_row=row, ip_address=request.remote_addr
-        )
-        return jsonify({'success': False, 'error': 'Incorrect security answer.'}), 400
-        
-    hashed_pass = generate_password_hash(new_password)
-    cursor.execute("UPDATE users SET password = ? WHERE id = ?", (hashed_pass, row['id']))
-    if not _is_hashed_secret(db_answer):
-        cursor.execute("UPDATE users SET security_answer = ? WHERE id = ?", (hash_security_answer(db_answer), row['id']))
-    db.commit()
-    
-    return jsonify({'success': True, 'message': 'Password reset successfully!'})
+    return jsonify({
+        'success': False,
+        'error': 'Password reset ke liye WhatsApp (+91 6263210328) par message karein.'
+    }), 410
 
 @app.route('/staff-login', methods=['GET', 'POST'])
 @csrf.exempt
@@ -1710,7 +1641,7 @@ def staff_login():
 
                 # Reset failures on successful login
                 try:
-                    cursor.execute("DELETE FROM failed_logins WHERE username = ? OR ip = ?", (lock_key, request.remote_addr))
+                    cursor.execute("DELETE FROM failed_logins WHERE username = ?", (lock_key,))
                     db.commit()
                 except Exception:
                     pass
@@ -2914,16 +2845,11 @@ def update_profile():
     name = str(data.get('name', '') or '').strip()
     address = str(data.get('address', '') or '').strip()
     password = str(data.get('password', '') or '').strip()
-    security_question = str(data.get('security_question', '') or '').strip()
-    security_answer = str(data.get('security_answer', '') or '').strip()
     
     if not customer_id or not name or not address:
         return jsonify({'error': 'Name, Address and Customer ID are required.'}), 400
     if len(name) > 60 or len(address) > 500:
         return jsonify({'error': 'Name ya address bahut lamba hai.'}), 400
-    # Security question + answer are optional, but must be changed together
-    if bool(security_question) != bool(security_answer):
-        return jsonify({'error': 'Security Question aur Answer dono saath me bharein.'}), 400
         
     if not re.match(r'^[A-Za-z\s.\-]+$', name):
         return jsonify({'error': 'Name me sirf letters, spaces, dot ya hyphen likhein.'}), 400
@@ -2942,9 +2868,6 @@ def update_profile():
             if len(password) < 4 or len(password) > 20:
                 return jsonify({'error': 'Password must be between 4 and 20 characters.'}), 400
             cursor.execute("UPDATE users SET password = ? WHERE id = ?", (generate_password_hash(password), int(customer_id)))
-        if security_question and security_answer:
-            cursor.execute("UPDATE users SET security_question = ?, security_answer = ? WHERE id = ?",
-                           (security_question[:120], hash_security_answer(security_answer), int(customer_id)))
         db.commit()
         session['name'] = name
         return jsonify({'success': True, 'name': name, 'address': address, 'message': 'Profile updated successfully.'})
@@ -4507,6 +4430,11 @@ def update_user_credentials(user_id):
         return jsonify({'error': 'Name and phone are required.'}), 400
     if not phone.isdigit() or len(phone) != 10:
         return jsonify({'error': 'Please enter a valid 10-digit phone number.'}), 400
+    cursor.execute("SELECT phone FROM users WHERE id = ?", (user_id,))
+    existing_user = cursor.fetchone()
+    if not existing_user:
+        return jsonify({'error': 'User not found.'}), 404
+    old_phone = existing_user['phone']
     cursor.execute("SELECT id FROM users WHERE phone = ? AND id != ?", (phone, user_id))
     if cursor.fetchone():
         return jsonify({'error': 'Another customer already uses this phone number.'}), 400
@@ -4515,6 +4443,7 @@ def update_user_credentials(user_id):
         if len(new_password) < 4 or len(new_password) > 20:
             return jsonify({'error': 'Password must be between 4 and 20 characters.'}), 400
         cursor.execute("UPDATE users SET password = ? WHERE id = ?", (generate_password_hash(new_password), user_id))
+        cursor.execute("DELETE FROM failed_logins WHERE username IN (?, ?)", (old_phone or '', phone))
     db.commit()
     return jsonify({'success': True, 'message': 'User credentials updated successfully.'})
 
