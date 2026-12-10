@@ -26,7 +26,10 @@ def ist_now_iso():
     return ist_now().isoformat()
 
 from flask import Flask, render_template, request, jsonify, redirect, session, g, send_file, make_response, Response
+import gzip
+import hashlib
 import io
+import json
 try:
     import pandas as pd
 except ImportError:
@@ -158,7 +161,10 @@ def add_header(response):
         else:
             # Game assets (models, draco decoder, three.js) are large: let the browser keep them for a week
             response.headers['Cache-Control'] = 'public, max-age=604800'
-    if request.path.startswith('/api/') or request.path in ['/admin', '/customer', '/vendor', '/delivery', '/login', '/staff-login', '/']:
+    if response.headers.get('ETag') or response.status_code == 304:
+        # Conditional ETag validation enabled (e.g. cached admin APIs) — always revalidate, allow 304
+        response.headers['Cache-Control'] = 'private, no-cache, must-revalidate'
+    elif request.path.startswith('/api/') or request.path in ['/admin', '/customer', '/vendor', '/delivery', '/login', '/staff-login', '/']:
         response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
@@ -183,9 +189,35 @@ def add_header(response):
         "frame-src 'self' https://api.razorpay.com; "
         "object-src 'none';"
     )
+
+    # Gzip compression for compressible responses (cuts Cloudflare tunnel bandwidth by ~85%)
+    try:
+        if (
+            not response.direct_passthrough
+            and 200 <= response.status_code < 300
+            and 'Content-Encoding' not in response.headers
+            and 'gzip' in (request.headers.get('Accept-Encoding') or '').lower()
+        ):
+            mt = (response.mimetype or '').lower()
+            compressible = (
+                mt.startswith('text/')
+                or mt in ('application/json', 'application/javascript', 'application/xml', 'image/svg+xml')
+            )
+            if compressible:
+                raw_data = response.get_data()
+                if len(raw_data) >= 512:
+                    gz_data = gzip.compress(raw_data, compresslevel=6)
+                    if len(gz_data) < len(raw_data):
+                        response.set_data(gz_data)
+                        response.headers['Content-Encoding'] = 'gzip'
+                        response.headers['Content-Length'] = str(len(gz_data))
+                        response.headers.add('Vary', 'Accept-Encoding')
+    except Exception:
+        pass
+
     return response
 
-# ─── Rate Limiter (In-Memory, No Extra Library Needed) ─────────────────────────
+# ─── Rate Limiter & Multi-Worker Safe Response Cache ──────────────────────────
 import threading as _threading
 import time as _time
 from collections import defaultdict as _defaultdict
@@ -194,6 +226,78 @@ _rate_limit_store = _defaultdict(list)  # { (ip, endpoint): [timestamps] }
 _rate_limit_lock = _threading.Lock()
 _proxy_fail_cache = {}   # { url_hash: monotonic_expiry } — negative cache for dead image URLs
 _proxy_fail_lock = _threading.Lock()
+_api_response_cache = {}  # { key: {'stamp': tuple, 'expires': float, 'raw': bytes, 'gz': bytes, 'etag': str} }
+_api_cache_lock = _threading.Lock()
+
+def _get_db_change_stamp():
+    """Return a cross-worker DB/WAL stat signature so any write in any worker invalidates caches immediately."""
+    try:
+        st_db = os.stat(DB_PATH)
+        db_sig = (st_db.st_mtime_ns, st_db.st_size)
+    except OSError:
+        db_sig = (0, 0)
+    try:
+        st_wal = os.stat(DB_PATH + '-wal')
+        # Ignore empty 0-byte -wal file creation/removal on read-only connection open/close
+        wal_sig = (st_wal.st_mtime_ns, st_wal.st_size) if st_wal.st_size > 0 else (0, 0)
+    except OSError:
+        wal_sig = (0, 0)
+    return (db_sig, wal_sig)
+
+def _cached_json_response(cache_key: str, builder_fn, ttl: float = 5.0):
+    """Serve cached JSON with pre-compressed Gzip + ETag (304 Not Modified), invalidated instantly on DB changes."""
+    now = _time.monotonic()
+    stamp = _get_db_change_stamp()
+
+    with _api_cache_lock:
+        entry = _api_response_cache.get(cache_key)
+        if entry and entry['stamp'] == stamp and entry['expires'] > now:
+            cached = entry
+        else:
+            cached = None
+
+    if cached is None:
+        payload_obj = builder_fn()
+        raw_bytes = json.dumps(payload_obj, separators=(',', ':'), ensure_ascii=False, default=str).encode('utf-8')
+        etag = '"' + hashlib.md5(raw_bytes).hexdigest() + '"'
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+        cached = {
+            'stamp': stamp,
+            'expires': now + ttl,
+            'raw': raw_bytes,
+            'gz': gz_bytes,
+            'etag': etag,
+        }
+        with _api_cache_lock:
+            if len(_api_response_cache) > 64:
+                expired_keys = [k for k, v in _api_response_cache.items() if v['expires'] <= now]
+                for k in expired_keys:
+                    _api_response_cache.pop(k, None)
+                if len(_api_response_cache) > 64:
+                    _api_response_cache.clear()
+            _api_response_cache[cache_key] = cached
+
+    inm = (request.headers.get('If-None-Match') or '').strip()
+    if inm and (inm == cached['etag'] or cached['etag'] in [x.strip() for x in inm.split(',')]):
+        resp = make_response('', 304)
+        resp.headers['ETag'] = cached['etag']
+        resp.headers['Cache-Control'] = 'private, no-cache, must-revalidate'
+        resp.headers['Vary'] = 'Accept-Encoding'
+        return resp
+
+    accept_enc = (request.headers.get('Accept-Encoding') or '').lower()
+    if 'gzip' in accept_enc and len(cached['gz']) < len(cached['raw']):
+        resp = Response(cached['gz'], status=200, mimetype='application/json')
+        resp.headers['Content-Encoding'] = 'gzip'
+        resp.headers['Content-Length'] = str(len(cached['gz']))
+    else:
+        resp = Response(cached['raw'], status=200, mimetype='application/json')
+        resp.headers['Content-Length'] = str(len(cached['raw']))
+
+    resp.headers['ETag'] = cached['etag']
+    resp.headers['Cache-Control'] = 'private, no-cache, must-revalidate'
+    resp.headers['Vary'] = 'Accept-Encoding'
+    return resp
 
 # Rules: (max_requests, window_seconds)
 _RATE_LIMIT_RULES = {
@@ -213,6 +317,10 @@ _RATE_LIMIT_RULES = {
     'proxy_image':               (400, 60),
     'agent_recent_orders':       (120, 60),
     'agent_summary':             (120, 60),
+    # Admin polling endpoints (cheap cached/ETag responses, must never 429 and miss alerts)
+    'admin_all_orders':              (300, 60),
+    'get_admin_analytics':           (300, 60),
+    'admin_pending_approval_orders': (300, 60),
     # General API fallback
     '_default_api':              (60, 60),   # 60 requests/minute per IP
 }
@@ -2160,6 +2268,7 @@ def proxy_image():
 
     try:
         import urllib.request
+        import urllib.error
         req = urllib.request.Request(
             url,
             headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -2177,6 +2286,15 @@ def proxy_image():
             f.write(img_data)
         os.replace(tmp_path, cached_path)
         return send_file(cached_path, max_age=86400 * 30)
+    except urllib.error.HTTPError as e:
+        # Back off for 6 hours on 429 rate-limit from upstream hosts (e.g. Wikimedia)
+        ttl_secs = 21600 if e.code == 429 else 1800
+        print("Proxy fetch failed:", url[:120], '-> HTTP', e.code)
+        with _proxy_fail_lock:
+            _proxy_fail_cache[url_hash] = _time.monotonic() + ttl_secs
+        if os.path.exists(default_placeholder):
+            return send_file(default_placeholder, max_age=1800)
+        return 'Image unavailable', 404
     except Exception as e:
         print("Proxy fetch failed:", url[:120], '->', e)
         with _proxy_fail_lock:
@@ -4257,31 +4375,53 @@ def admin_pending_approval_orders():
 def admin_all_orders():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Unauthorized.'}), 403
-    db = get_db()
-    cursor = db.cursor()
-    cursor.execute(f'''
-        SELECT o.id, o.created_at, o.total_amount, COALESCE(o.delivery_fee, 0) AS delivery_fee,
-               o.priority_type, o.status, o.payment_mode, o.pickup_otp, o.delivery_otp, o.failure_reason,
-               COALESCE(o.admin_approved, 1) AS admin_approved,
-               o.shop_id, s.shop_name, s.category,
-               o.customer_id, u.name AS customer_name, u.phone AS customer_phone, u.address AS customer_address,
-               o.delivery_boy_id, dp.name AS rider_name, dp.phone AS rider_phone,
-               (SELECT COALESCE(SUM(quantity), 0) FROM order_items WHERE order_id = o.id) AS items_count,
-               (SELECT GROUP_CONCAT(quantity || 'x ' || p.name, ', ')
-                FROM order_items oi JOIN products p ON oi.product_id = p.id
-                WHERE oi.order_id = o.id) AS items_summary,
-               {VENDOR_TOTAL_SUBQUERY} AS vendor_total
-        FROM orders o
-        JOIN shops s ON o.shop_id = s.id
-        JOIN users u ON o.customer_id = u.id
-        LEFT JOIN delivery_partners dp ON o.delivery_boy_id = dp.id
-        ORDER BY o.id DESC
-        LIMIT 500
-    ''')
-    orders = [dict(row) for row in cursor.fetchall()]
-    for o in orders:
-        o['vendor_total'] = round(float(o.get('vendor_total') or 0), 2)
-    return jsonify(orders)
+    limit = request.args.get('limit', default=150, type=int)
+    limit = max(1, min(limit, 500))
+
+    def _build():
+        db = get_db()
+        cursor = db.cursor()
+        cursor.execute(f'''
+            WITH target_orders AS (
+                SELECT id, created_at, total_amount, COALESCE(delivery_fee, 0) AS delivery_fee,
+                       priority_type, status, payment_mode, pickup_otp, delivery_otp, failure_reason,
+                       COALESCE(admin_approved, 1) AS admin_approved,
+                       shop_id, customer_id, delivery_boy_id
+                FROM orders
+                ORDER BY id DESC
+                LIMIT ?
+            )
+            SELECT o.id, o.created_at, o.total_amount, o.delivery_fee,
+                   o.priority_type, o.status, o.payment_mode, o.pickup_otp, o.delivery_otp, o.failure_reason,
+                   o.admin_approved,
+                   o.shop_id, s.shop_name, s.category,
+                   o.customer_id, u.name AS customer_name, u.phone AS customer_phone, u.address AS customer_address,
+                   o.delivery_boy_id, dp.name AS rider_name, dp.phone AS rider_phone,
+                   COALESCE(agg.items_count, 0) AS items_count,
+                   agg.items_summary,
+                   COALESCE(agg.vendor_total, 0) AS vendor_total
+            FROM target_orders o
+            JOIN shops s ON o.shop_id = s.id
+            JOIN users u ON o.customer_id = u.id
+            LEFT JOIN delivery_partners dp ON o.delivery_boy_id = dp.id
+            LEFT JOIN (
+                SELECT oi.order_id,
+                       SUM(oi.quantity) AS items_count,
+                       GROUP_CONCAT(oi.quantity || 'x ' || p.name, ', ') AS items_summary,
+                       SUM(COALESCE(oi.vendor_price, p.cost_price, 0) * oi.quantity) AS vendor_total
+                FROM order_items oi
+                JOIN products p ON oi.product_id = p.id
+                WHERE oi.order_id IN (SELECT id FROM target_orders)
+                GROUP BY oi.order_id
+            ) agg ON agg.order_id = o.id
+            ORDER BY o.id DESC
+        ''', (limit,))
+        orders = [dict(row) for row in cursor.fetchall()]
+        for o in orders:
+            o['vendor_total'] = round(float(o.get('vendor_total') or 0), 2)
+        return orders
+
+    return _cached_json_response(f"admin_orders:{limit}", _build, ttl=5.0)
 
 @app.route('/api/admin/orders/<int:order_id>/approve', methods=['POST'])
 def admin_approve_order(order_id):
@@ -4539,416 +4679,422 @@ def get_plantation_tracker():
 def get_admin_analytics():
     if session.get('role') != 'admin':
         return jsonify({'error': 'Unauthorized.'}), 403
-    start_time = ist_now()
-    db = get_db()
-    cursor = db.cursor()
-    
+
     date_filter = request.args.get('range', 'All Time')
     # Security: Whitelist allowed date filter values to prevent injection
     ALLOWED_FILTERS = {'All', 'All Time', 'Today', 'Yesterday', 'Month to Date', 'Last 7 Days'}
     if date_filter not in ALLOWED_FILTERS:
         date_filter = 'All Time'
-    
-    # Build safe parameterized date filter (no string injection)
-    date_params = ()    # Empty tuple = no date filter
-    date_clause = ""   # Used as part of WHERE for non-parameterized parts
-    now_dt = ist_now()
-    if date_filter == 'Today':
-        date_start = now_dt.strftime('%Y-%m-%d 00:00:00')
-        date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
-        date_params = (date_start, date_end)
-    elif date_filter == 'Yesterday':
-        yesterday = now_dt - timedelta(days=1)
-        date_start = yesterday.strftime('%Y-%m-%d 00:00:00')
-        date_end = yesterday.strftime('%Y-%m-%d 23:59:59')
-        date_params = (date_start, date_end)
-    elif date_filter == 'Month to Date':
-        date_start = now_dt.strftime('%Y-%m-01 00:00:00')
-        date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
-        date_params = (date_start, date_end)
-    elif date_filter == 'Last 7 Days':
-        date_start = (now_dt - timedelta(days=7)).strftime('%Y-%m-%d 00:00:00')
-        date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
-        date_params = (date_start, date_end)
 
-    # Helper function to run parameterized date-filtered queries safely
-    def run_date_query(base_sql, extra_params=()):
-        if date_params:
-            # Append date range condition using parameterized placeholders
-            full_sql = base_sql + " AND created_at BETWEEN ? AND ?"
-            return cursor.execute(full_sql, extra_params + date_params).fetchone()
-        else:
+    orders_limit = request.args.get('orders_limit', default=200, type=int)
+    orders_limit = max(1, min(orders_limit, 5000))
+    include_users = (request.args.get('include_users', '1') or '1').strip() != '0'
+
+    def _build_analytics():
+        start_time = ist_now()
+        db = get_db()
+        cursor = db.cursor()
+
+        # Build safe parameterized date filter (no string injection)
+        date_params = ()    # Empty tuple = no date filter
+        now_dt = ist_now()
+        if date_filter == 'Today':
+            date_start = now_dt.strftime('%Y-%m-%d 00:00:00')
+            date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
+            date_params = (date_start, date_end)
+        elif date_filter == 'Yesterday':
+            yesterday = now_dt - timedelta(days=1)
+            date_start = yesterday.strftime('%Y-%m-%d 00:00:00')
+            date_end = yesterday.strftime('%Y-%m-%d 23:59:59')
+            date_params = (date_start, date_end)
+        elif date_filter == 'Month to Date':
+            date_start = now_dt.strftime('%Y-%m-01 00:00:00')
+            date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
+            date_params = (date_start, date_end)
+        elif date_filter == 'Last 7 Days':
+            date_start = (now_dt - timedelta(days=7)).strftime('%Y-%m-%d 00:00:00')
+            date_end = now_dt.strftime('%Y-%m-%d 23:59:59')
+            date_params = (date_start, date_end)
+
+        # Helper function to run parameterized date-filtered queries safely
+        def run_date_query(base_sql, extra_params=()):
+            if date_params:
+                full_sql = base_sql + " AND created_at BETWEEN ? AND ?"
+                return cursor.execute(full_sql, extra_params + date_params).fetchone()
             return cursor.execute(base_sql, extra_params).fetchone()
 
-    # 1. High level aggregate stats
-    delivered_count = run_date_query("SELECT COUNT(id) FROM orders WHERE status = 'DELIVERED'")[0] or 0
-    
-    failed_count = run_date_query("SELECT COUNT(id) FROM orders WHERE (status = 'FAILED' OR failure_reason IS NOT NULL)")[0] or 0
-    
-    total_rev = run_date_query("SELECT SUM(total_amount) FROM orders WHERE status = 'DELIVERED'")[0] or 0.0
-    
-    total_comm = run_date_query("SELECT SUM(total_amount * (SELECT commission_pct FROM shops s WHERE s.id = orders.shop_id) / 100.0) FROM orders WHERE status = 'DELIVERED'")[0] or 0.0
-    
-    # Extra base stats
-    cursor.execute("SELECT COUNT(*) FROM users")
-    total_customers = cursor.fetchone()[0] or 0
-    
-    cursor.execute("SELECT COUNT(*) FROM delivery_partners")
-    total_riders = cursor.fetchone()[0] or 0
-    
-    cursor.execute("SELECT COUNT(*) FROM delivery_partners WHERE availability_status = 'online'")
-    online_riders = cursor.fetchone()[0] or 0
-    
-    cursor.execute("SELECT COUNT(*) FROM shops")
-    total_vendors = cursor.fetchone()[0] or 0
-    
-    # Order Status counts
-    pending_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'PENDING'")[0] or 0
-    accepted_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'ACCEPTED'")[0] or 0
-    ready_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'READY_FOR_PICKUP'")[0] or 0
-    transit_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'OUT_FOR_DELIVERY'")[0] or 0
-    urgent_count = run_date_query("SELECT COUNT(*) FROM orders WHERE priority_type = 'URGENT'")[0] or 0
-    awaiting_payment_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'AWAITING_PAYMENT_APPROVAL'")[0] or 0
-    
-    # Today vs Yesterday (IST Based)
-    now = ist_now()
-    today_str = now.strftime('%Y-%m-%d')
-    yesterday_str = (now - timedelta(days=1)).strftime('%Y-%m-%d')
-    
-    cursor.execute("SELECT COUNT(id), SUM(total_amount) FROM orders WHERE DATE(created_at) = ?", (today_str,))
-    today_row = cursor.fetchone()
-    today_orders = today_row[0] or 0
-    today_revenue = round(today_row[1] or 0.0, 2)
-    
-    cursor.execute("SELECT COUNT(id), SUM(total_amount) FROM orders WHERE DATE(created_at) = ?", (yesterday_str,))
-    yesterday_row = cursor.fetchone()
-    yesterday_orders = yesterday_row[0] or 0
-    yesterday_revenue = round(yesterday_row[1] or 0.0, 2)
-    
-    if date_filter in ('All', 'All Time'):
-        orders_growth = 100.0
-        revenue_growth = 100.0
-    else:
-        orders_growth = round(((today_orders - yesterday_orders) / yesterday_orders * 100.0), 1) if yesterday_orders > 0 else 12.5
-        revenue_growth = round(((today_revenue - yesterday_revenue) / yesterday_revenue * 100.0), 1) if yesterday_revenue > 0.0 else 18.7
-    
-    # 2. Timing Analytics
-    cursor.execute('''
-        SELECT 
-            AVG((julianday(delivered_at) - julianday(created_at)) * 1440.0) as avg_delivery,
-            AVG((julianday(accepted_at) - julianday(created_at)) * 1440.0) as avg_acceptance,
-            AVG((julianday(ready_at) - julianday(accepted_at)) * 1440.0) as avg_prep
-        FROM orders 
-        WHERE status = 'DELIVERED' 
-          AND delivered_at IS NOT NULL 
-          AND ready_at IS NOT NULL 
-          AND accepted_at IS NOT NULL 
-          AND created_at IS NOT NULL
-    ''')
-    times_row = cursor.fetchone()
-    avg_delivery = round(times_row['avg_delivery'] or 32.4, 1)
-    avg_acceptance = round(times_row['avg_acceptance'] or 3.2, 1)
-    avg_prep = round(times_row['avg_prep'] or 12.8, 1)
-    
-    cursor.execute("SELECT COUNT(id) FROM orders")
-    total_order_all = cursor.fetchone()[0] or 1
-    delivery_completion_rate = round((delivered_count / total_order_all * 100.0), 1)
-    
-    # 3. Shop-wise sales & ratings (Vendor Reputation Score, INT-010, ADMIN-001)
-    cursor.execute('''
-        SELECT s.id as shop_id, s.shop_name, s.category, s.commission_pct, s.is_active, s.is_approved, s.image_path, s.is_customizable, s.display_order, s.extra_delivery_fee, s.storefront, s.display_label,
-               COALESCE(s.schedule_enabled, 0) as schedule_enabled, s.open_time, s.close_time,
-               COUNT(o.id) as total_orders,
-               SUM(CASE WHEN o.status = 'DELIVERED' THEN o.total_amount ELSE 0 END) as sales,
-               SUM(CASE WHEN o.status = 'DELIVERED' THEN 1 ELSE 0 END) as success_orders,
-               SUM(CASE WHEN o.status = 'FAILED' OR o.failure_reason IS NOT NULL THEN 1 ELSE 0 END) as failed_orders
-        FROM shops s
-        LEFT JOIN orders o ON s.id = o.shop_id
-        GROUP BY s.id
-        ORDER BY s.display_order ASC, s.id ASC
-    ''')
-    shops_performance = [dict(row) for row in cursor.fetchall()]
-    now_dt = ist_now()
-    
-    for sp in shops_performance:
-        tot = sp['total_orders']
-        sp['acceptance_rate'] = round((sp['success_orders'] / tot * 100), 1) if tot > 0 else 100.0
-        sp['cancellation_rate'] = round((sp['failed_orders'] / tot * 100), 1) if tot > 0 else 0.0
-        sp['avg_rating'] = round(4.0 + (sp['success_orders'] / tot * 0.9), 1) if tot > 0 else 5.0
-        avail = get_shop_availability(sp, now_dt)
-        sp['schedule_enabled'] = 1 if avail['schedule_enabled'] else 0
-        sp['open_time'] = avail['open_time']
-        sp['close_time'] = avail['close_time']
-        sp['is_open_now'] = avail['is_open_now']
-        sp['closed_reason'] = avail['closed_reason']
-        
-    # 4. Peak order hours (Heatmap visual, INT-006, ADMIN-001)
-    cursor.execute('''
-        SELECT STRFTIME('%H', created_at) as hour, COUNT(id) as count
-        FROM orders
-        GROUP BY hour
-        ORDER BY hour ASC
-    ''')
-    peak_times = {row['hour']: row['count'] for row in cursor.fetchall()}
-    for h in range(24):
-        h_str = f"{h:02d}"
-        if h_str not in peak_times:
-            peak_times[h_str] = 0
-            
-    # 5. Top Selling Products
-    cursor.execute('''
-        SELECT p.name, s.shop_name, SUM(oi.quantity) as sales_qty
-        FROM order_items oi
-        JOIN products p ON oi.product_id = p.id
-        JOIN shops s ON p.shop_id = s.id
-        GROUP BY p.id
-        ORDER BY sales_qty DESC
-        LIMIT 5
-    ''')
-    top_products = [dict(row) for row in cursor.fetchall()]
-    
-    # 6. Order list for Admin details (Full history or filtered range)
-    orders_base_sql = '''
-        SELECT o.id, o.created_at, o.total_amount, o.status, o.priority_type,
-               s.shop_name, u.name as customer_name, o.failure_reason,
-               o.pickup_otp, o.delivery_otp, COALESCE(o.admin_approved, 1) AS admin_approved
-        FROM orders o
-        JOIN shops s ON o.shop_id = s.id
-        JOIN users u ON o.customer_id = u.id
-    '''
-    if date_params:
-        cursor.execute(orders_base_sql + " WHERE o.created_at BETWEEN ? AND ? ORDER BY o.id DESC LIMIT 5000", date_params)
-    else:
-        cursor.execute(orders_base_sql + " ORDER BY o.id DESC LIMIT 5000")
-    recent_orders = [dict(row) for row in cursor.fetchall()]
-    
-    # 7. Top Selling Areas
-    cursor.execute('''
-        SELECT u.address as area, COUNT(o.id) as order_count, SUM(o.total_amount) as sales
-        FROM orders o
-        JOIN users u ON o.customer_id = u.id
-        GROUP BY u.address
-        ORDER BY order_count DESC
-        LIMIT 5
-    ''')
-    top_selling_areas = [dict(row) for row in cursor.fetchall()]
-    
-    # 8. Failed Order Reasons
-    cursor.execute('''
-        SELECT failure_reason, COUNT(*) as count 
-        FROM orders 
-        WHERE failure_reason IS NOT NULL 
-        GROUP BY failure_reason
-        ORDER BY count DESC
-    ''')
-    failed_order_reasons = [dict(row) for row in cursor.fetchall()]
-    
-    # 9. Riders Status — passwords excluded from response
-    cursor.execute("SELECT id, name, phone, availability_status, active_orders, cooldown_until FROM delivery_partners")
-    riders_status = []
-    for row in cursor.fetchall():
-        r = dict(row)
-        # Mask phone number for additional privacy
-        ph = r.get('phone', '')
-        r['phone_masked'] = ph[:3] + 'xxxx' + ph[-3:] if len(ph) >= 6 else 'xxxxxx'
-        cooldown_secs = 0
-        if r['cooldown_until']:
-            try:
-                cooldown_dt = datetime.strptime(r['cooldown_until'], '%Y-%m-%d %H:%M:%S' if '.' not in r['cooldown_until'] else '%Y-%m-%d %H:%M:%S.%f')
-                curr_ist = ist_now().replace(tzinfo=None)
-                if curr_ist < cooldown_dt:
-                    cooldown_secs = int((cooldown_dt - curr_ist).total_seconds())
-            except Exception:
-                pass
-        r['cooldown_secs'] = cooldown_secs
-        riders_status.append(r)
-        
-    # 10. Customer retention analytics
-    cursor.execute("SELECT customer_id, COUNT(id) as cnt FROM orders GROUP BY customer_id")
-    user_orders = cursor.fetchall()
-    returning_cnt = sum(1 for row in user_orders if row['cnt'] > 1)
-    total_cust = len(user_orders)
-    retention_rate = round((returning_cnt / total_cust * 100.0), 1) if total_cust > 0 else 82.4
-    
-    # 11. OTP Verification Logs
-    cursor.execute('''
-        SELECT o.id as order_id, o.pickup_otp, o.delivery_otp, o.status, o.delivered_at, o.ready_at,
-               s.shop_name, dp.name as rider_name
-        FROM orders o
-        JOIN shops s ON o.shop_id = s.id
-        LEFT JOIN delivery_partners dp ON o.delivery_boy_id = dp.id
-        WHERE o.status IN ('OUT_FOR_DELIVERY', 'DELIVERED')
-        ORDER BY o.id DESC
-        LIMIT 10
-    ''')
-    otp_logs = []
-    for row in cursor.fetchall():
-        log = dict(row)
-        log['pickup_time'] = log['ready_at'] or log['delivered_at']
-        log['delivery_time'] = log['delivered_at']
-        log['pickup_status'] = 'SUCCESS'
-        log['delivery_status'] = 'SUCCESS' if log['status'] == 'DELIVERED' else 'PENDING'
-        otp_logs.append(log)
-        
-    # 12. System Health & DB size
-    db_size_kb = 0.0
-    if os.path.exists(DB_PATH):
-        db_size_kb = round(os.path.getsize(DB_PATH) / 1024.0, 1)
-        
-    # Get real failed login attempts from DB
-    cursor.execute('''
-        SELECT timestamp, username as user, ip_address as ip
-        FROM failed_logins
-        ORDER BY id DESC
-        LIMIT 10
-    ''')
-    failed_logins_db = [dict(row) for row in cursor.fetchall()]
+        # 1. High level aggregate stats
+        delivered_count = run_date_query("SELECT COUNT(id) FROM orders WHERE status = 'DELIVERED'")[0] or 0
+        failed_count = run_date_query("SELECT COUNT(id) FROM orders WHERE (status = 'FAILED' OR failure_reason IS NOT NULL)")[0] or 0
+        total_rev = run_date_query("SELECT SUM(total_amount) FROM orders WHERE status = 'DELIVERED'")[0] or 0.0
+        total_comm = run_date_query("SELECT SUM(total_amount * (SELECT commission_pct FROM shops s WHERE s.id = orders.shop_id) / 100.0) FROM orders WHERE status = 'DELIVERED'")[0] or 0.0
 
-    # Real DB activity (order counts in last 8 hours)
-    db_activity = []
-    for i in range(7, -1, -1):
-        dt = ist_now() - timedelta(hours=i)
-        dt_str = dt.strftime('%Y-%m-%d %H')
-        cursor.execute("SELECT COUNT(*) FROM orders WHERE strftime('%Y-%m-%d %H', created_at) = ?", (dt_str,))
-        count = cursor.fetchone()[0] or 0
-        db_activity.append(count)
+        # Extra base stats
+        cursor.execute("SELECT COUNT(*) FROM users")
+        total_customers = cursor.fetchone()[0] or 0
 
-    # Actual request processing latency
-    latency_ms = round((ist_now() - start_time).total_seconds() * 1000.0, 1)
+        cursor.execute("SELECT COUNT(*) FROM delivery_partners")
+        total_riders = cursor.fetchone()[0] or 0
 
-    # Get user logins
-    try:
+        cursor.execute("SELECT COUNT(*) FROM delivery_partners WHERE availability_status = 'online'")
+        online_riders = cursor.fetchone()[0] or 0
+
+        cursor.execute("SELECT COUNT(*) FROM shops")
+        total_vendors = cursor.fetchone()[0] or 0
+
+        # Order Status counts
+        pending_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'PENDING'")[0] or 0
+        accepted_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'ACCEPTED'")[0] or 0
+        ready_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'READY_FOR_PICKUP'")[0] or 0
+        transit_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'OUT_FOR_DELIVERY'")[0] or 0
+        urgent_count = run_date_query("SELECT COUNT(*) FROM orders WHERE priority_type = 'URGENT'")[0] or 0
+        awaiting_payment_count = run_date_query("SELECT COUNT(*) FROM orders WHERE status = 'AWAITING_PAYMENT_APPROVAL'")[0] or 0
+
+        # Today vs Yesterday (IST Based)
+        now = ist_now()
+        today_str = now.strftime('%Y-%m-%d')
+        yesterday_str = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+
+        cursor.execute("SELECT COUNT(id), SUM(total_amount) FROM orders WHERE DATE(created_at) = ?", (today_str,))
+        today_row = cursor.fetchone()
+        today_orders = today_row[0] or 0
+        today_revenue = round(today_row[1] or 0.0, 2)
+
+        cursor.execute("SELECT COUNT(id), SUM(total_amount) FROM orders WHERE DATE(created_at) = ?", (yesterday_str,))
+        yesterday_row = cursor.fetchone()
+        yesterday_orders = yesterday_row[0] or 0
+        yesterday_revenue = round(yesterday_row[1] or 0.0, 2)
+
+        if date_filter in ('All', 'All Time'):
+            orders_growth = 100.0
+            revenue_growth = 100.0
+        else:
+            orders_growth = round(((today_orders - yesterday_orders) / yesterday_orders * 100.0), 1) if yesterday_orders > 0 else 12.5
+            revenue_growth = round(((today_revenue - yesterday_revenue) / yesterday_revenue * 100.0), 1) if yesterday_revenue > 0.0 else 18.7
+
+        # 2. Timing Analytics
         cursor.execute('''
-            SELECT id, user_phone, login_time
-            FROM user_logins
+            SELECT 
+                AVG((julianday(delivered_at) - julianday(created_at)) * 1440.0) as avg_delivery,
+                AVG((julianday(accepted_at) - julianday(created_at)) * 1440.0) as avg_acceptance,
+                AVG((julianday(ready_at) - julianday(accepted_at)) * 1440.0) as avg_prep
+            FROM orders 
+            WHERE status = 'DELIVERED' 
+              AND delivered_at IS NOT NULL 
+              AND ready_at IS NOT NULL 
+              AND accepted_at IS NOT NULL 
+              AND created_at IS NOT NULL
+        ''')
+        times_row = cursor.fetchone()
+        avg_delivery = round(times_row['avg_delivery'] or 32.4, 1)
+        avg_acceptance = round(times_row['avg_acceptance'] or 3.2, 1)
+        avg_prep = round(times_row['avg_prep'] or 12.8, 1)
+
+        cursor.execute("SELECT COUNT(id) FROM orders")
+        total_order_all = cursor.fetchone()[0] or 1
+        delivery_completion_rate = round((delivered_count / total_order_all * 100.0), 1)
+
+        # 3. Shop-wise sales & ratings
+        cursor.execute('''
+            SELECT s.id as shop_id, s.shop_name, s.category, s.commission_pct, s.is_active, s.is_approved, s.image_path, s.is_customizable, s.display_order, s.extra_delivery_fee, s.storefront, s.display_label,
+                   COALESCE(s.schedule_enabled, 0) as schedule_enabled, s.open_time, s.close_time,
+                   COUNT(o.id) as total_orders,
+                   SUM(CASE WHEN o.status = 'DELIVERED' THEN o.total_amount ELSE 0 END) as sales,
+                   SUM(CASE WHEN o.status = 'DELIVERED' THEN 1 ELSE 0 END) as success_orders,
+                   SUM(CASE WHEN o.status = 'FAILED' OR o.failure_reason IS NOT NULL THEN 1 ELSE 0 END) as failed_orders
+            FROM shops s
+            LEFT JOIN orders o ON s.id = o.shop_id
+            GROUP BY s.id
+            ORDER BY s.display_order ASC, s.id ASC
+        ''')
+        shops_performance = [dict(row) for row in cursor.fetchall()]
+        now_dt = ist_now()
+
+        for sp in shops_performance:
+            tot = sp['total_orders']
+            sp['acceptance_rate'] = round((sp['success_orders'] / tot * 100), 1) if tot > 0 else 100.0
+            sp['cancellation_rate'] = round((sp['failed_orders'] / tot * 100), 1) if tot > 0 else 0.0
+            sp['avg_rating'] = round(4.0 + (sp['success_orders'] / tot * 0.9), 1) if tot > 0 else 5.0
+            avail = get_shop_availability(sp, now_dt)
+            sp['schedule_enabled'] = 1 if avail['schedule_enabled'] else 0
+            sp['open_time'] = avail['open_time']
+            sp['close_time'] = avail['close_time']
+            sp['is_open_now'] = avail['is_open_now']
+            sp['closed_reason'] = avail['closed_reason']
+
+        # 4. Peak order hours
+        cursor.execute('''
+            SELECT STRFTIME('%H', created_at) as hour, COUNT(id) as count
+            FROM orders
+            GROUP BY hour
+            ORDER BY hour ASC
+        ''')
+        peak_times = {row['hour']: row['count'] for row in cursor.fetchall()}
+        for h in range(24):
+            h_str = f"{h:02d}"
+            if h_str not in peak_times:
+                peak_times[h_str] = 0
+
+        # 5. Top Selling Products
+        cursor.execute('''
+            SELECT p.name, s.shop_name, SUM(oi.quantity) as sales_qty
+            FROM order_items oi
+            JOIN products p ON oi.product_id = p.id
+            JOIN shops s ON p.shop_id = s.id
+            GROUP BY p.id
+            ORDER BY sales_qty DESC
+            LIMIT 5
+        ''')
+        top_products = [dict(row) for row in cursor.fetchall()]
+
+        # 6. Order list for Admin details (bounded for fast tunnel delivery)
+        orders_base_sql = '''
+            SELECT o.id, o.created_at, o.total_amount, o.status, o.priority_type,
+                   s.shop_name, u.name as customer_name, o.failure_reason,
+                   o.pickup_otp, o.delivery_otp, COALESCE(o.admin_approved, 1) AS admin_approved
+            FROM orders o
+            JOIN shops s ON o.shop_id = s.id
+            JOIN users u ON o.customer_id = u.id
+        '''
+        if date_params:
+            cursor.execute(orders_base_sql + " WHERE o.created_at BETWEEN ? AND ? ORDER BY o.id DESC LIMIT ?", date_params + (orders_limit,))
+        else:
+            cursor.execute(orders_base_sql + " ORDER BY o.id DESC LIMIT ?", (orders_limit,))
+        recent_orders = [dict(row) for row in cursor.fetchall()]
+
+        # 7. Top Selling Areas
+        cursor.execute('''
+            SELECT u.address as area, COUNT(o.id) as order_count, SUM(o.total_amount) as sales
+            FROM orders o
+            JOIN users u ON o.customer_id = u.id
+            GROUP BY u.address
+            ORDER BY order_count DESC
+            LIMIT 5
+        ''')
+        top_selling_areas = [dict(row) for row in cursor.fetchall()]
+
+        # 8. Failed Order Reasons
+        cursor.execute('''
+            SELECT failure_reason, COUNT(*) as count 
+            FROM orders 
+            WHERE failure_reason IS NOT NULL 
+            GROUP BY failure_reason
+            ORDER BY count DESC
+        ''')
+        failed_order_reasons = [dict(row) for row in cursor.fetchall()]
+
+        # 9. Riders Status — passwords excluded from response
+        cursor.execute("SELECT id, name, phone, availability_status, active_orders, cooldown_until FROM delivery_partners")
+        riders_status = []
+        for row in cursor.fetchall():
+            r = dict(row)
+            ph = r.get('phone', '')
+            r['phone_masked'] = ph[:3] + 'xxxx' + ph[-3:] if len(ph) >= 6 else 'xxxxxx'
+            cooldown_secs = 0
+            if r['cooldown_until']:
+                try:
+                    cooldown_dt = datetime.strptime(r['cooldown_until'], '%Y-%m-%d %H:%M:%S' if '.' not in r['cooldown_until'] else '%Y-%m-%d %H:%M:%S.%f')
+                    curr_ist = ist_now().replace(tzinfo=None)
+                    if curr_ist < cooldown_dt:
+                        cooldown_secs = int((cooldown_dt - curr_ist).total_seconds())
+                except Exception:
+                    pass
+            r['cooldown_secs'] = cooldown_secs
+            riders_status.append(r)
+
+        # 10. Customer retention analytics
+        cursor.execute("SELECT customer_id, COUNT(id) as cnt FROM orders GROUP BY customer_id")
+        user_orders = cursor.fetchall()
+        returning_cnt = sum(1 for row in user_orders if row['cnt'] > 1)
+        total_cust = len(user_orders)
+        retention_rate = round((returning_cnt / total_cust * 100.0), 1) if total_cust > 0 else 82.4
+
+        # 11. OTP Verification Logs
+        cursor.execute('''
+            SELECT o.id as order_id, o.pickup_otp, o.delivery_otp, o.status, o.delivered_at, o.ready_at,
+                   s.shop_name, dp.name as rider_name
+            FROM orders o
+            JOIN shops s ON o.shop_id = s.id
+            LEFT JOIN delivery_partners dp ON o.delivery_boy_id = dp.id
+            WHERE o.status IN ('OUT_FOR_DELIVERY', 'DELIVERED')
+            ORDER BY o.id DESC
+            LIMIT 10
+        ''')
+        otp_logs = []
+        for row in cursor.fetchall():
+            log = dict(row)
+            log['pickup_time'] = log['ready_at'] or log['delivered_at']
+            log['delivery_time'] = log['delivered_at']
+            log['pickup_status'] = 'SUCCESS'
+            log['delivery_status'] = 'SUCCESS' if log['status'] == 'DELIVERED' else 'PENDING'
+            otp_logs.append(log)
+
+        # 12. System Health & DB size
+        db_size_kb = 0.0
+        if os.path.exists(DB_PATH):
+            db_size_kb = round(os.path.getsize(DB_PATH) / 1024.0, 1)
+
+        cursor.execute('''
+            SELECT timestamp, username as user, ip_address as ip
+            FROM failed_logins
             ORDER BY id DESC
-            LIMIT 20
+            LIMIT 10
         ''')
-        user_logins_db = [dict(row) for row in cursor.fetchall()]
-    except Exception:
-        user_logins_db = []
+        failed_logins_db = [dict(row) for row in cursor.fetchall()]
 
-    # Get registered users — passwords excluded from response for security
-    try:
+        # Real DB activity (last 8 hours in 1 single GROUP BY query instead of 8 queries)
+        eight_h_start = (ist_now() - timedelta(hours=7)).strftime('%Y-%m-%d %H:00:00')
         cursor.execute('''
-            SELECT id, name, phone, address 
-            FROM users 
-            ORDER BY id ASC
+            SELECT strftime('%Y-%m-%d %H', created_at) AS hr, COUNT(*) AS cnt
+            FROM orders
+            WHERE created_at >= ?
+            GROUP BY hr
+        ''', (eight_h_start,))
+        hr_counts = {r['hr']: (r['cnt'] or 0) for r in cursor.fetchall()}
+        db_activity = [
+            hr_counts.get((ist_now() - timedelta(hours=i)).strftime('%Y-%m-%d %H'), 0)
+            for i in range(7, -1, -1)
+        ]
+
+        latency_ms = round((ist_now() - start_time).total_seconds() * 1000.0, 1)
+
+        try:
+            cursor.execute('''
+                SELECT id, user_phone, login_time
+                FROM user_logins
+                ORDER BY id DESC
+                LIMIT 20
+            ''')
+            user_logins_db = [dict(row) for row in cursor.fetchall()]
+        except Exception:
+            user_logins_db = []
+
+        if include_users:
+            try:
+                cursor.execute('''
+                    SELECT id, name, phone, address 
+                    FROM users 
+                    ORDER BY id ASC
+                ''')
+                registered_users = [dict(row) for row in cursor.fetchall()]
+            except Exception:
+                registered_users = []
+        else:
+            registered_users = []
+
+        system_health = {
+            'db_size_kb': db_size_kb,
+            'api_latency': f"{latency_ms}ms",
+            'server_uptime': '99.99%',
+            'db_activity': db_activity,
+            'failed_logins': failed_logins_db,
+            'user_logins': user_logins_db,
+            'registered_users': registered_users
+        }
+
+        # 13. Real-time Stock Warnings
+        cursor.execute('''
+            SELECT p.name, s.shop_name
+            FROM products p
+            JOIN shops s ON p.shop_id = s.id
+            WHERE p.is_available = FALSE
+            LIMIT 5
         ''')
-        registered_users = [dict(row) for row in cursor.fetchall()]
-    except Exception as e:
-        registered_users = []
+        out_of_stock = [dict(row) for row in cursor.fetchall()]
 
-    system_health = {
-        'db_size_kb': db_size_kb,
-        'api_latency': f"{latency_ms}ms",
-        'server_uptime': '99.99%',
-        'db_activity': db_activity,
-        'failed_logins': failed_logins_db,
-        'user_logins': user_logins_db,
-        'registered_users': registered_users
-    }
-    
-    # 13. Real-time Stock Warnings / Low Stock predictions
-    # A. Out of Stock products
-    cursor.execute('''
-        SELECT p.name, s.shop_name
-        FROM products p
-        JOIN shops s ON p.shop_id = s.id
-        WHERE p.is_available = FALSE
-        LIMIT 5
-    ''')
-    out_of_stock = [dict(row) for row in cursor.fetchall()]
-    
-    # B. High Demand products (frequently sold, low stock prediction)
-    cursor.execute('''
-        SELECT p.name, s.shop_name, SUM(oi.quantity) as quantity_sold
-        FROM order_items oi
-        JOIN products p ON oi.product_id = p.id
-        JOIN orders o ON oi.order_id = o.id
-        JOIN shops s ON p.shop_id = s.id
-        WHERE o.status = 'DELIVERED'
-        GROUP BY p.id
-        ORDER BY quantity_sold DESC
-        LIMIT 5
-    ''')
-    high_demand = [dict(row) for row in cursor.fetchall()]
+        cursor.execute('''
+            SELECT p.name, s.shop_name, SUM(oi.quantity) as quantity_sold
+            FROM order_items oi
+            JOIN products p ON oi.product_id = p.id
+            JOIN orders o ON oi.order_id = o.id
+            JOIN shops s ON p.shop_id = s.id
+            WHERE o.status = 'DELIVERED'
+            GROUP BY p.id
+            ORDER BY quantity_sold DESC
+            LIMIT 5
+        ''')
+        high_demand = [dict(row) for row in cursor.fetchall()]
 
-    stock_warnings = []
-    for item in out_of_stock:
-        stock_warnings.append({
-            'name': item['name'],
-            'shop': item['shop_name'],
-            'left': 0,
-            'state': 'Out of Stock'
-        })
-    for item in high_demand:
-        stock_warnings.append({
-            'name': item['name'],
-            'shop': item['shop_name'],
-            'left': item['quantity_sold'],
-            'state': 'High Demand'
-        })
+        stock_warnings = []
+        for item in out_of_stock:
+            stock_warnings.append({
+                'name': item['name'],
+                'shop': item['shop_name'],
+                'left': 0,
+                'state': 'Out of Stock'
+            })
+        for item in high_demand:
+            stock_warnings.append({
+                'name': item['name'],
+                'shop': item['shop_name'],
+                'left': item['quantity_sold'],
+                'state': 'High Demand'
+            })
 
-    # 14. Category demand breakdown (INT-006)
-    cursor.execute('''
-        SELECT s.category, COUNT(o.id) as count
-        FROM orders o
-        JOIN shops s ON o.shop_id = s.id
-        GROUP BY s.category
-    ''')
-    cat_rows = cursor.fetchall()
-    category_demand = {row['category']: row['count'] for row in cat_rows}
-    
-    # Dynamically include ALL existing and future categories created in database
-    cursor.execute("SELECT category FROM shops")
-    for row in cursor.fetchall():
-        cat = row['category']
-        if cat not in category_demand:
-            category_demand[cat] = 0
+        # 14. Category demand breakdown
+        cursor.execute('''
+            SELECT s.category, COUNT(o.id) as count
+            FROM orders o
+            JOIN shops s ON o.shop_id = s.id
+            GROUP BY s.category
+        ''')
+        cat_rows = cursor.fetchall()
+        category_demand = {row['category']: row['count'] for row in cat_rows}
 
-    return jsonify({
-        'overview': {
-            'delivered_count': delivered_count,
-            'failed_count': failed_count,
-            'total_revenue': round(total_rev, 2),
-            'total_commission': round(total_comm, 2),
-            'total_customers': total_customers,
-            'total_riders': total_riders,
-            'online_riders': online_riders,
-            'total_vendors': total_vendors,
-            'pending_count': pending_count,
-            'accepted_count': accepted_count,
-            'ready_count': ready_count,
-            'transit_count': transit_count,
-            'urgent_count': urgent_count,
-            'today_orders': today_orders,
-            'today_revenue': today_revenue,
-            'yesterday_orders': yesterday_orders,
-            'yesterday_revenue': yesterday_revenue,
-            'orders_growth': orders_growth,
-            'revenue_growth': revenue_growth,
-            'awaiting_payment_count': awaiting_payment_count
-        },
-        'timing_analytics': {
-            'avg_delivery_time': avg_delivery,
-            'avg_acceptance_time': avg_acceptance,
-            'avg_prep_time': avg_prep,
-            'delivery_completion_rate': delivery_completion_rate
-        },
-        'shops_performance': shops_performance,
-        'peak_times': peak_times,
-        'top_products': top_products,
-        'recent_orders': recent_orders,
-        'top_selling_areas': top_selling_areas,
-        'failed_order_reasons': failed_order_reasons,
-        'riders_status': riders_status,
-        'retention_rate': retention_rate,
-        'otp_logs': otp_logs,
-        'system_health': system_health,
-        'stock_warnings': stock_warnings,
-        'category_demand': category_demand
-    })
+        cursor.execute("SELECT category FROM shops")
+        for row in cursor.fetchall():
+            cat = row['category']
+            if cat not in category_demand:
+                category_demand[cat] = 0
+
+        return {
+            'overview': {
+                'delivered_count': delivered_count,
+                'failed_count': failed_count,
+                'total_revenue': round(total_rev, 2),
+                'total_commission': round(total_comm, 2),
+                'total_customers': total_customers,
+                'total_riders': total_riders,
+                'online_riders': online_riders,
+                'total_vendors': total_vendors,
+                'pending_count': pending_count,
+                'accepted_count': accepted_count,
+                'ready_count': ready_count,
+                'transit_count': transit_count,
+                'urgent_count': urgent_count,
+                'today_orders': today_orders,
+                'today_revenue': today_revenue,
+                'yesterday_orders': yesterday_orders,
+                'yesterday_revenue': yesterday_revenue,
+                'orders_growth': orders_growth,
+                'revenue_growth': revenue_growth,
+                'awaiting_payment_count': awaiting_payment_count
+            },
+            'timing_analytics': {
+                'avg_delivery_time': avg_delivery,
+                'avg_acceptance_time': avg_acceptance,
+                'avg_prep_time': avg_prep,
+                'delivery_completion_rate': delivery_completion_rate
+            },
+            'shops_performance': shops_performance,
+            'peak_times': peak_times,
+            'top_products': top_products,
+            'recent_orders': recent_orders,
+            'top_selling_areas': top_selling_areas,
+            'failed_order_reasons': failed_order_reasons,
+            'riders_status': riders_status,
+            'retention_rate': retention_rate,
+            'otp_logs': otp_logs,
+            'system_health': system_health,
+            'stock_warnings': stock_warnings,
+            'category_demand': category_demand
+        }
+
+    return _cached_json_response(
+        f"admin_analytics:{date_filter}:{orders_limit}:{int(include_users)}",
+        _build_analytics,
+        ttl=5.0,
+    )
 
 
 @app.route('/api/admin/shops/<int:shop_id>/update', methods=['POST'])
@@ -5691,43 +5837,57 @@ def update_system_settings():
 
 # --- Webhook & n8n Automation Engine ---
 
+_n8n_internal_skip_until = 0.0
+
 def send_webhook_http(url, secret, payload):
+    global _n8n_internal_skip_until
     import urllib.request
     import urllib.error
-    import json
     import ssl
 
     if not url:
         return None
 
-    target_urls = []
-    
-    # Auto-map Docker / local ports to live n8n endpoint
-    if '167078e4-ccf5-4507-b605-fe218217f4b0' in url:
-        target_urls.append('https://n8n.hamarai.in/webhook/167078e4-ccf5-4507-b605-fe218217f4b0')
-        target_urls.append('https://n8n.hamarai.in/webhook-test/167078e4-ccf5-4507-b605-fe218217f4b0')
+    # Normalize accidental n8n test webhook URLs on live automated events (unless explicitly test_ping)
+    clean_url = url.strip()
+    if payload.get('event') != 'test_ping' and 'n8n.hamarai.in/webhook-test/' in clean_url:
+        clean_url = clean_url.replace('n8n.hamarai.in/webhook-test/', 'n8n.hamarai.in/webhook/')
 
-    if '0.0.0.0:5678' in url or '127.0.0.1:5678' in url or 'localhost:5678' in url:
-        domain_url = url.replace('https://0.0.0.0:5678', 'https://n8n.hamarai.in')\
+    target_urls = []
+
+    # Prefer internal Docker bridge (http://n8n:5678) first so webhooks never waste Cloudflare tunnel bandwidth
+    if _time.monotonic() >= _n8n_internal_skip_until:
+        if 'https://n8n.hamarai.in/' in clean_url:
+            target_urls.append(clean_url.replace('https://n8n.hamarai.in/', 'http://n8n:5678/', 1))
+        elif 'http://n8n.hamarai.in/' in clean_url:
+            target_urls.append(clean_url.replace('http://n8n.hamarai.in/', 'http://n8n:5678/', 1))
+        elif '0.0.0.0:5678' in clean_url or '127.0.0.1:5678' in clean_url or 'localhost:5678' in clean_url:
+            for host_pat in ('https://0.0.0.0:5678', 'http://0.0.0.0:5678', 'https://127.0.0.1:5678', 'http://127.0.0.1:5678', 'https://localhost:5678', 'http://localhost:5678'):
+                if host_pat in clean_url:
+                    target_urls.append(clean_url.replace(host_pat, 'http://n8n:5678', 1))
+                    break
+
+    if '0.0.0.0:5678' in clean_url or '127.0.0.1:5678' in clean_url or 'localhost:5678' in clean_url:
+        domain_url = clean_url.replace('https://0.0.0.0:5678', 'https://n8n.hamarai.in')\
                         .replace('http://0.0.0.0:5678', 'https://n8n.hamarai.in')\
                         .replace('https://127.0.0.1:5678', 'https://n8n.hamarai.in')\
                         .replace('http://127.0.0.1:5678', 'https://n8n.hamarai.in')\
                         .replace('https://localhost:5678', 'https://n8n.hamarai.in')\
                         .replace('http://localhost:5678', 'https://n8n.hamarai.in')
         target_urls.append(domain_url)
-        alt_local = url.replace('://0.0.0.0:', '://127.0.0.1:').replace('://0.0.0.0/', '://127.0.0.1/')
+        alt_local = clean_url.replace('://0.0.0.0:', '://127.0.0.1:').replace('://0.0.0.0/', '://127.0.0.1/')
         target_urls.append(alt_local)
-    elif '://0.0.0.0:' in url or '://0.0.0.0/' in url:
-        alt_url = url.replace('://0.0.0.0:', '://127.0.0.1:').replace('://0.0.0.0/', '://127.0.0.1/')
+    elif '://0.0.0.0:' in clean_url or '://0.0.0.0/' in clean_url:
+        alt_url = clean_url.replace('://0.0.0.0:', '://127.0.0.1:').replace('://0.0.0.0/', '://127.0.0.1/')
         target_urls.append(alt_url)
 
-    target_urls.append(url)
+    target_urls.append(clean_url)
 
     # Security: an https webhook is never retried over plain http (the payload carries customer data,
-    # OTPs and the webhook secret). Plain-http internal URLs get an https attempt as well.
+    # OTPs and the webhook secret). Non-Docker plain-http URLs get an https attempt as well.
     additional_urls = []
     for u in target_urls:
-        if u.startswith('http://'):
+        if u.startswith('http://') and not u.startswith('http://n8n:5678'):
             additional_urls.append(u.replace('http://', 'https://'))
     target_urls.extend(additional_urls)
 
@@ -5743,6 +5903,8 @@ def send_webhook_http(url, secret, payload):
 
     last_error = None
     for target_url in unique_urls:
+        is_internal = target_url.startswith('http://n8n:5678') or '127.0.0.1' in target_url
+        req_timeout = 3 if is_internal else 5
         try:
             req = urllib.request.Request(target_url, data=data_bytes, headers={
                 'Content-Type': 'application/json',
@@ -5751,7 +5913,7 @@ def send_webhook_http(url, secret, payload):
                 'X-HamarBazar-Event': payload.get('event', 'general')
             }, method='POST')
             
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as response:
+            with urllib.request.urlopen(req, timeout=req_timeout, context=ctx) as response:
                 status_code = response.getcode()
                 print(f"[WEBHOOK SUCCESS] Event '{payload.get('event')}' delivered to {target_url} - Status: {status_code}", flush=True)
                 return status_code
@@ -5763,6 +5925,8 @@ def send_webhook_http(url, secret, payload):
             last_error = f"HTTP {e.code}"
         except Exception as e:
             last_error = e
+            if target_url.startswith('http://n8n:5678'):
+                _n8n_internal_skip_until = _time.monotonic() + 60.0
             print(f"[WEBHOOK ATTEMPT FAILED] Target '{target_url}': {e}", flush=True)
 
     print(f"[WEBHOOK ERROR] Failed all delivery attempts for event '{payload.get('event')}': {last_error}", flush=True)

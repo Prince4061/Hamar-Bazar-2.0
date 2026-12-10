@@ -1,5 +1,6 @@
 services:
   hamar-bazar:
+    build: .
     image: princekaushik9926/hamar-bazar-2.0:latest
     container_name: hamar-bazar-container
     restart: always
@@ -23,7 +24,7 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: hamar-bazar-tunnel
     restart: always
-    command: tunnel --no-autoupdate run
+    command: tunnel --no-autoupdate --protocol http2 run
     environment:
       - TUNNEL_TOKEN=${TUNNEL_TOKEN}
     networks:

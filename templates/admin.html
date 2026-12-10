@@ -4548,13 +4548,15 @@
             loadAllAnalytics(true);
         }
 
-        // Load all data from API
+        // Load all data from API (only fetch full registered_users on manual refresh, first load, or Security tab)
         function loadAllAnalytics(manualTrigger = false) {
             if (manualTrigger) {
                 showLoadingState();
             }
+            const needUsers = manualTrigger || activeTab === 'security' || !window.__cachedRegisteredUsers;
+            const url = `/api/admin/analytics?range=${encodeURIComponent(dateRange)}&include_users=${needUsers ? 1 : 0}`;
             
-            fetch(`/api/admin/analytics?range=${encodeURIComponent(dateRange)}`, { credentials: 'same-origin' })
+            fetch(url, { credentials: 'same-origin' })
                 .then(res => {
                     if (res.status === 401 || res.status === 403) {
                         window.location.href = '/staff-login?error=session_expired';
@@ -4564,6 +4566,11 @@
                 })
                 .then(data => {
                     if (!data) return;
+                    if (needUsers && data.system_health && Array.isArray(data.system_health.registered_users)) {
+                        window.__cachedRegisteredUsers = data.system_health.registered_users;
+                    } else if (!needUsers && window.__cachedRegisteredUsers && data.system_health) {
+                        data.system_health.registered_users = window.__cachedRegisteredUsers;
+                    }
                     analyticsData = data;
                     ordersCache = data.recent_orders || [];
                     const overview = data.overview || {};
